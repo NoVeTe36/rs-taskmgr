@@ -1,4 +1,4 @@
-//! `tm-bench watch` samples a running process.
+//! `tm-bench watch` samples a running process. `tm-bench views` times sorting and grouping.
 //! Exit code: 0 when it measured, 2 when it could not.
 
 use std::path::{Path, PathBuf};
@@ -7,7 +7,8 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 
 const USAGE: &str = "usage:
-  tm-bench watch --pid <PID> --seconds <N> --out <result.json>";
+  tm-bench watch --pid <PID> --seconds <N> --out <result.json>
+  tm-bench views --rows <N>";
 
 fn main() -> ExitCode {
     match run() {
@@ -27,6 +28,12 @@ fn run() -> Result<()> {
             let pid = pid.parse().context("--pid is not a process id")?;
             let seconds = seconds.parse().context("--seconds is not a whole number")?;
             watch(pid, seconds, &PathBuf::from(&args[6]))
+        }
+        ["views", "--rows", rows] => {
+            let rows = rows.parse().context("--rows is not a whole number")?;
+            let json = tm_bench::views::report(rows).context("--rows must be at least 1")?;
+            print!("{json}");
+            Ok(())
         }
         _ => bail!("unknown arguments\n{USAGE}"),
     }

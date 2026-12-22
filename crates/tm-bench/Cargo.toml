@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+tm-core = { path = "../tm-core" }
 
 [target.'cfg(windows)'.dependencies]
 thiserror.workspace = true

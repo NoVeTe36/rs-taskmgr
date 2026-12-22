@@ -1,5 +1,7 @@
-//! Measures another process from the outside: memory, CPU and sockets.
+//! Measures the task manager: a running process from the outside, and its own code from the inside.
 
 #[cfg(windows)]
 pub mod process;
 pub mod report;
+pub mod timing;
+pub mod views;
