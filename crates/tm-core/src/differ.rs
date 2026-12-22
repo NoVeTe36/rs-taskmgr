@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use crate::sample::{ProcessKey, RawAdapter, RawCore, RawDisk, RawProcess, RawSample};
 use crate::snapshot::{Change, DiskRate, NetworkRate, ProcessRow, Snapshot, SystemRow};
+use crate::tree::find_parents;
 
 /// Samples further apart than this give no rates: the computer was probably asleep between them.
 pub const LONGEST_GAP: Duration = Duration::from_secs(10);
@@ -33,6 +34,7 @@ impl Differ {
     pub fn advance(&mut self, sample: &mut RawSample) -> Snapshot {
         let elapsed = self.elapsed(sample.at);
         let cores = sample.system.cores.len();
+        let parents = find_parents(&sample.processes);
 
         let mut change = Change::default();
         let mut rows = Vec::with_capacity(sample.processes.len());
@@ -40,7 +42,8 @@ impl Differ {
         for (position, process) in sample.processes.iter().enumerate() {
             let known = self.index.get(&process.key).copied();
             let before = known.and_then(|index| self.previous.processes.get(index));
-            let row = process_row(process, before, elapsed, cores);
+            let mut row = process_row(process, before, elapsed, cores);
+            row.parent = parents.get(&process.key).copied();
             match known.and_then(|index| self.rows.get(index)) {
                 None => change.added.push(row.key),
                 Some(old) if *old != row => change.changed.push(row.key),
@@ -444,6 +447,18 @@ mod tests {
         assert!(!at(5).follows(3));
         assert!(at(4).follows(3));
         assert!(!at(3).follows(3));
+    }
+
+    #[test]
+    fn rows_know_their_parent() {
+        let mut child = process(8, 2);
+        child.parent_pid = 4;
+        let snapshot = last([sample(1, vec![process(4, 1), child])]);
+        assert_eq!(snapshot.processes[0].parent, None);
+        assert_eq!(
+            snapshot.processes[1].parent,
+            Some(snapshot.processes[0].key)
+        );
     }
 
     #[test]
