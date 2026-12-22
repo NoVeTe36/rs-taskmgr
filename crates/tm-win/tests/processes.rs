@@ -122,7 +122,10 @@ fn child() {
         "allocate" => {
             std::thread::spawn(|| {
                 loop {
-                    std::hint::black_box(vec![1u8; 8 * MB as usize]);
+                    let memory = std::hint::black_box(vec![1u8; 8 * MB as usize]);
+                    std::thread::sleep(Duration::from_millis(5));
+                    drop(memory);
+                    std::thread::sleep(Duration::from_millis(5));
                 }
             });
             for attempt in 0..100 {
