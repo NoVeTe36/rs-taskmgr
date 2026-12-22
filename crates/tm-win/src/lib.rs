@@ -16,6 +16,8 @@ mod process;
 mod processes;
 #[cfg(windows)]
 mod source;
+#[cfg(windows)]
+mod system;
 
 #[cfg(windows)]
 pub use details::WindowsDetails;

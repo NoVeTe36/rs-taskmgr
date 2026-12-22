@@ -5,16 +5,18 @@ use tm_core::RawSample;
 
 use crate::process::this_process;
 use crate::processes::ProcessReader;
+use crate::system::SystemReader;
 
 /// How far this process's private bytes may be from what the documented call says.
 const PRIVATE_BYTES_TOLERANCE: u64 = 1 << 20;
 
-/// Reads all processes from Windows.
+/// Reads all processes and the whole-machine counters from Windows.
 #[derive(Debug)]
 pub struct WindowsSource {
     /// Keeps counting while the computer sleeps, so that a sleep shows as a long gap.
     started: Instant,
     processes: ProcessReader,
+    system: SystemReader,
 }
 
 impl WindowsSource {
@@ -28,6 +30,7 @@ impl WindowsSource {
         let mut source = Self {
             started: Instant::now(),
             processes: ProcessReader::default(),
+            system: SystemReader::default(),
         };
         let mut sample = RawSample::default();
         // The second read finds its memory in place, so private bytes hardly change after it.
@@ -55,6 +58,7 @@ impl SystemSource for WindowsSource {
     fn sample(&mut self, sample: &mut RawSample) -> Result<(), SourceError> {
         self.processes.read(&mut sample.processes)?;
         sample.at = self.started.elapsed();
+        self.system.read(&mut sample.system);
         Ok(())
     }
 }
