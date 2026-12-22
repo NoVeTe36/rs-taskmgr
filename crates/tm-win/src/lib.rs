@@ -1,0 +1,23 @@
+//! Reads processes and whole-machine counters from Windows. Everything Win32 is in this crate.
+//!
+//! Only x64 Windows. It never needs administrator rights, and never reads the memory of another
+//! process.
+
+#[cfg(windows)]
+mod details;
+#[cfg(windows)]
+mod ntapi;
+// On other systems only its tests use it.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod parse;
+#[cfg(windows)]
+mod process;
+#[cfg(windows)]
+mod processes;
+#[cfg(windows)]
+mod source;
+
+#[cfg(windows)]
+pub use details::WindowsDetails;
+#[cfg(windows)]
+pub use source::WindowsSource;

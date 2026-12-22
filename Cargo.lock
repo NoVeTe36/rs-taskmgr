@@ -91,6 +91,16 @@ name = "tm-core"
 version = "0.1.0"
 
 [[package]]
+name = "tm-win"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "tm-collector",
+ "tm-core",
+ "windows",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
