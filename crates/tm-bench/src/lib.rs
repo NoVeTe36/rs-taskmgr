@@ -3,5 +3,6 @@
 #[cfg(windows)]
 pub mod process;
 pub mod report;
+pub mod snapshot;
 pub mod timing;
 pub mod views;

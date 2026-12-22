@@ -74,7 +74,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "thiserror",
+ "tm-collector",
  "tm-core",
+ "tm-win",
  "windows",
 ]
 

@@ -52,7 +52,30 @@ fn watching_a_process_that_is_gone_writes_no_result() {
 
 #[test]
 fn unknown_arguments_show_the_usage() {
-    let run = tm_bench(&["watch"]);
-    assert_eq!(run.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&run.stderr).contains("usage:"));
+    for args in [&["watch"][..], &["snapshot", "--top"], &["collect"], &[]] {
+        let run = tm_bench(args);
+        assert_eq!(run.status.code(), Some(2), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&run.stderr).contains("usage:"),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn snapshot_prints_as_many_processes_as_asked() {
+    let run = tm_bench(&["snapshot", "--top", "5"]);
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    let text = String::from_utf8(run.stdout).unwrap();
+    let (_, processes) = text.split_once("  Name").unwrap();
+    assert_eq!(processes.trim().lines().count(), 5, "{text}");
+}
+
+#[test]
+fn collect_prints_its_pid_and_its_times() {
+    let run = tm_bench(&["collect", "--interval-ms", "100", "--seconds", "1"]);
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    let text = String::from_utf8(run.stdout).unwrap();
+    assert!(text.starts_with("pid "), "{text}");
+    assert!(text.contains("\"p99_ms\""), "{text}");
 }

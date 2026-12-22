@@ -11,6 +11,8 @@ tm-core = { path = "../tm-core" }
 
 [target.'cfg(windows)'.dependencies]
 thiserror.workspace = true
+tm-collector = { path = "../tm-collector" }
+tm-win = { path = "../tm-win" }
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
