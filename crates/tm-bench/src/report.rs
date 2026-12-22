@@ -15,6 +15,10 @@ pub struct Sample {
     pub sockets: u32,
     /// Open kernel handles.
     pub handles: u32,
+    /// When the sample ended, counted from any fixed moment.
+    pub at: Duration,
+    /// CPU time the process has used in its whole life.
+    pub cpu_time: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,11 +31,16 @@ pub struct WatchReport {
     pub sockets_max: u32,
     pub handles_first: u32,
     pub handles_last: u32,
+    pub memory_first: u64,
+    pub memory_last: u64,
+    /// Over the whole watch, the time between windows included.
+    pub cpu_mean: f64,
 }
 
 impl WatchReport {
     /// `None` when there is nothing to sum up.
     pub fn new(samples: &[Sample]) -> Option<Self> {
+        let (first, last) = (samples.first()?, samples.last()?);
         let mut memory: Vec<u64> = samples.iter().map(|s| s.private_working_set).collect();
         let mut cpu: Vec<f64> = samples.iter().map(|s| s.cpu_percent).collect();
         memory.sort_unstable();
@@ -44,8 +53,11 @@ impl WatchReport {
             cpu_median: *cpu.get(middle)?,
             cpu_max: *cpu.last()?,
             sockets_max: samples.iter().map(|s| s.sockets).max()?,
-            handles_first: samples.first()?.handles,
-            handles_last: samples.last()?.handles,
+            handles_first: first.handles,
+            handles_last: last.handles,
+            memory_first: first.private_working_set,
+            memory_last: last.private_working_set,
+            cpu_mean: mean_cpu(first, last),
         })
     }
 
@@ -55,6 +67,9 @@ impl WatchReport {
   "samples": {},
   "private_working_set_median_bytes": {},
   "private_working_set_max_bytes": {},
+  "private_working_set_first_bytes": {},
+  "private_working_set_last_bytes": {},
+  "cpu_mean_percent_of_one_core": {:.3},
   "cpu_median_percent_of_one_core": {:.3},
   "cpu_max_percent_of_one_core": {:.3},
   "sockets_max": {},
@@ -66,6 +81,9 @@ impl WatchReport {
             self.samples,
             self.memory_median,
             self.memory_max,
+            self.memory_first,
+            self.memory_last,
+            self.cpu_mean,
             self.cpu_median,
             self.cpu_max,
             self.sockets_max,
@@ -75,6 +93,15 @@ impl WatchReport {
             SAMPLE_WINDOW.as_millis(),
         )
     }
+}
+
+fn mean_cpu(first: &Sample, last: &Sample) -> f64 {
+    let elapsed = last.at.saturating_sub(first.at);
+    if elapsed.is_zero() {
+        return last.cpu_percent;
+    }
+    let used = last.cpu_time.saturating_sub(first.cpu_time);
+    100.0 * used.as_secs_f64() / elapsed.as_secs_f64()
 }
 
 #[cfg(test)]
@@ -87,6 +114,8 @@ mod tests {
             cpu_percent,
             sockets,
             handles: 7,
+            at: Duration::ZERO,
+            cpu_time: Duration::ZERO,
         }
     }
 
@@ -112,6 +141,43 @@ mod tests {
         let json = report.to_json();
         assert!(json.contains("\"handles_first\": 9"), "{json}");
         assert!(json.contains("\"handles_last\": 12"), "{json}");
+    }
+
+    #[test]
+    fn mean_cpu_counts_the_short_bursts() {
+        // One window in ten is busy for 60 ms.
+        let samples: Vec<_> = (0..=100)
+            .map(|number| Sample {
+                at: Duration::from_millis(100 * number),
+                cpu_time: Duration::from_millis(60 * (number / 10)),
+                ..sample(1, 0.0, 0)
+            })
+            .collect();
+        let report = WatchReport::new(&samples).unwrap();
+        assert!((report.cpu_mean - 6.0).abs() < 1e-9, "{report:?}");
+        let json = report.to_json();
+        assert!(
+            json.contains("\"cpu_mean_percent_of_one_core\": 6.000"),
+            "{json}"
+        );
+        assert_eq!(
+            WatchReport::new(&[sample(1, 3.0, 0)]).unwrap().cpu_mean,
+            3.0
+        );
+    }
+
+    #[test]
+    fn memory_shows_where_it_started_and_ended() {
+        let samples = [sample(10, 0.0, 0), sample(90, 0.0, 0), sample(30, 0.0, 0)];
+        let json = WatchReport::new(&samples).unwrap().to_json();
+        assert!(
+            json.contains("\"private_working_set_first_bytes\": 10"),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"private_working_set_last_bytes\": 30"),
+            "{json}"
+        );
     }
 
     #[test]

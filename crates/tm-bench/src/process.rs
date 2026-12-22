@@ -38,6 +38,7 @@ pub enum BenchError {
 pub struct Process {
     pid: u32,
     handle: HANDLE,
+    opened: Instant,
 }
 
 impl Drop for Process {
@@ -64,7 +65,11 @@ impl Process {
                 }
             }
         })?;
-        Ok(Self { pid, handle })
+        Ok(Self {
+            pid,
+            handle,
+            opened: Instant::now(),
+        })
     }
 
     /// Measures CPU over `window`, then memory and sockets at its end.
@@ -73,13 +78,17 @@ impl Process {
         let started = Instant::now();
         let cpu_before = self.cpu_time()?;
         std::thread::sleep(window);
-        let cpu = self.cpu_time()?.saturating_sub(cpu_before);
+        let cpu_time = self.cpu_time()?;
+        let cpu = cpu_time.saturating_sub(cpu_before);
         let elapsed = started.elapsed();
+        let at = self.opened.elapsed();
         let sample = Sample {
             private_working_set: self.private_working_set()?,
             cpu_percent: 100.0 * cpu.as_secs_f64() / elapsed.as_secs_f64(),
             sockets: self.sockets()?,
             handles: self.handles()?,
+            at,
+            cpu_time,
         };
         // The counters of a process that has just exited read as zero.
         self.check_running()?;

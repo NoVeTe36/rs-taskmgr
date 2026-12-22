@@ -119,6 +119,19 @@ fn child() {
             assert!(after <= before + 5, "{before} handles became {after}");
             ready();
         }
+        "allocate" => {
+            std::thread::spawn(|| {
+                loop {
+                    std::hint::black_box(vec![1u8; 8 * MB as usize]);
+                }
+            });
+            for attempt in 0..100 {
+                if let Err(error) = WindowsSource::new() {
+                    panic!("attempt {attempt}: {error}");
+                }
+            }
+            ready();
+        }
         _ => panic!("unknown role {role}"),
     }
 }
@@ -271,6 +284,12 @@ fn idle_process_has_a_name_and_no_details() {
         WindowsDetails.details(idle.key),
         Err(DetailsError::Protected)
     );
+}
+
+/// A UI allocates a lot while it starts, on other threads.
+#[test]
+fn source_starts_while_another_thread_allocates() {
+    drop(Running::start("allocate"));
 }
 
 /// In a process of its own, because the other tests open handles too.

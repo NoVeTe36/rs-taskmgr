@@ -4,17 +4,23 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tm_core::{Differ, RawSample, Snapshot};
+use tm_core::{Differ, LONGEST_GAP, RawSample, Snapshot};
 
 use crate::source::{SourceError, SystemSource};
 
 /// How long after a new starting point the second sample is taken, so that rates show up soon.
 pub const WARM_UP: Duration = Duration::from_millis(250);
 
+/// Keeps a mistaken pace from using a whole core.
+const SHORTEST_REST: Duration = Duration::from_millis(10);
+/// Far enough below [`LONGEST_GAP`] that a slow sample does not cost the rates.
+const LONGEST_REST: Duration = Duration::from_secs(LONGEST_GAP.as_secs() / 2);
+
 /// How often to sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pace {
-    /// The rest between two samples. Above [`tm_core::LONGEST_GAP`] there are no rates.
+    /// The rest between two samples, from 10 ms to half of [`LONGEST_GAP`]. Anything else is
+    /// brought into that range.
     Every(Duration),
     Paused,
 }
@@ -89,11 +95,25 @@ impl Shared {
     }
 }
 
-/// What to do after a sample.
-enum Next {
+/// How long to rest before the next sample.
+#[derive(Clone, Copy)]
+enum Rest {
+    /// There is no starting point yet.
+    None,
+    /// There is one, but no rates.
     WarmUp,
-    Rest,
-    Stop,
+    Full,
+}
+
+impl Rest {
+    fn length(self, every: Duration) -> Duration {
+        let every = every.clamp(SHORTEST_REST, LONGEST_REST);
+        match self {
+            Self::None => Duration::ZERO,
+            Self::WarmUp => every.min(WARM_UP),
+            Self::Full => every,
+        }
+    }
 }
 
 struct Sampler {
@@ -111,45 +131,40 @@ impl Sampler {
     fn run(mut self, mut pace: Pace, paces: &Receiver<Pace>) {
         // Counting from the end of a sample leaves a pause however slow the source is.
         let mut rested_since = Instant::now();
-        let mut rest = Duration::ZERO;
+        let mut rest = Rest::None;
         loop {
             let received = match pace {
                 Pace::Paused => paces.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                Pace::Every(_) => paces.recv_timeout(rest.saturating_sub(rested_since.elapsed())),
+                Pace::Every(every) => {
+                    let left = rest.length(every).saturating_sub(rested_since.elapsed());
+                    paces.recv_timeout(left)
+                }
             };
             match received {
                 Ok(new) => {
-                    match (pace, new) {
-                        (Pace::Paused, Pace::Every(_)) => {
-                            self.differ.reset();
-                            self.is_warming_up = true;
-                            rest = Duration::ZERO;
-                        }
-                        (_, Pace::Every(every)) => rest = every,
-                        (_, Pace::Paused) => {}
+                    if pace == Pace::Paused && new != Pace::Paused {
+                        self.differ.reset();
+                        self.is_warming_up = true;
+                        rest = Rest::None;
                     }
                     pace = new;
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    let next = self.take_sample();
-                    rested_since = Instant::now();
-                    rest = match (next, pace) {
-                        (Next::Stop, _) => return,
-                        (Next::WarmUp, Pace::Every(every)) => every.min(WARM_UP),
-                        (Next::Rest, Pace::Every(every)) => every,
-                        (_, Pace::Paused) => Duration::ZERO,
+                    let Some(next) = self.take_sample() else {
+                        return;
                     };
+                    rest = next;
+                    rested_since = Instant::now();
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     }
 
-    fn take_sample(&mut self) -> Next {
+    /// `None` to stop for good.
+    fn take_sample(&mut self) -> Option<Rest> {
         let result = self.source.sample(&mut self.sample);
-        let Some(shared) = self.shared.upgrade() else {
-            return Next::Stop;
-        };
+        let shared = self.shared.upgrade()?;
         match result {
             Ok(()) => {
                 let snapshot = Arc::new(self.differ.advance(&mut self.sample));
@@ -160,11 +175,12 @@ impl Sampler {
                 };
                 drop(old);
                 (self.notify)();
-                if std::mem::take(&mut self.is_warming_up) {
-                    Next::WarmUp
+                let was_warming_up = std::mem::take(&mut self.is_warming_up);
+                Some(if was_warming_up {
+                    Rest::WarmUp
                 } else {
-                    Next::Rest
-                }
+                    Rest::Full
+                })
             }
             Err(error) => {
                 let is_final = matches!(error, SourceError::Unsupported { .. });
@@ -177,7 +193,7 @@ impl Sampler {
                 if is_new {
                     (self.notify)();
                 }
-                if is_final { Next::Stop } else { Next::Rest }
+                (!is_final).then_some(Rest::Full)
             }
         }
     }

@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tm_collector::{Collector, Pace, SourceError, SystemSource, WARM_UP};
-use tm_core::{ProcessKey, RawCore, RawProcess, RawSample, Snapshot};
+use tm_core::{LONGEST_GAP, ProcessKey, RawCore, RawProcess, RawSample, Snapshot};
 
 /// Longer than any test should have to wait.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -132,11 +132,46 @@ fn resume_starts_from_a_new_baseline() {
 
 #[test]
 fn a_shorter_pace_takes_effect_during_the_wait() {
-    let (collector, notified) = start(Pace::Every(Duration::from_secs(60)), |_| Ok(()));
+    let (collector, notified) = start(Pace::Every(LONGEST_GAP), |_| Ok(()));
     notified.recv_timeout(PATIENCE).unwrap();
     notified.recv_timeout(PATIENCE).unwrap();
     collector.set_pace(FAST);
+    notified.recv_timeout(Duration::from_secs(2)).unwrap();
+}
+
+#[test]
+fn a_new_pace_keeps_the_immediate_sample_after_a_pause() {
+    let (collector, notified) = start(Pace::Paused, |_| Ok(()));
+    collector.set_pace(Pace::Every(Duration::from_secs(1)));
+    collector.set_pace(Pace::Every(Duration::from_secs(4)));
+    notified.recv_timeout(SLACK).unwrap();
+}
+
+#[test]
+fn a_new_pace_keeps_the_warm_up() {
+    let (collector, notified) = start(Pace::Every(Duration::from_secs(2)), |_| Ok(()));
     notified.recv_timeout(PATIENCE).unwrap();
+    collector.set_pace(Pace::Every(Duration::from_secs(4)));
+    notified.recv_timeout(WARM_UP + SLACK).unwrap();
+    assert!(has_rates(&collector.latest().unwrap()));
+}
+
+#[test]
+fn even_the_slowest_pace_gives_rates() {
+    let (collector, notified) = start(Pace::Every(LONGEST_GAP), |_| Ok(()));
+    for _ in 0..2 {
+        notified.recv_timeout(PATIENCE).unwrap();
+    }
+    notified.recv_timeout(LONGEST_GAP + SLACK).unwrap();
+    assert!(has_rates(&collector.latest().unwrap()));
+}
+
+#[test]
+fn no_pace_samples_without_rest() {
+    let (_collector, notified) = start(Pace::Every(Duration::ZERO), |_| Ok(()));
+    thread::sleep(ms(300));
+    let count = notified.try_iter().count();
+    assert!((2..=31).contains(&count), "{count}");
 }
 
 #[test]
