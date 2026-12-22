@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use tm_collector::{SourceError, SystemSource};
-use tm_core::RawSample;
+use tm_core::{ProcessKey, RawProcess, RawSample};
 
 use crate::process::this_process;
 use crate::processes::ProcessReader;
@@ -9,6 +9,8 @@ use crate::system::SystemReader;
 
 /// How far this process's private bytes may be from what the documented call says.
 const PRIVATE_BYTES_TOLERANCE: u64 = 1 << 20;
+/// Other threads can allocate and free while the list is read, so one mismatch proves nothing.
+const CHECK_ATTEMPTS: usize = 10;
 
 /// Reads all processes and the whole-machine counters from Windows.
 #[derive(Debug)]
@@ -20,7 +22,7 @@ pub struct WindowsSource {
 }
 
 impl WindowsSource {
-    /// Takes one sample to check it against documented calls: the list of processes has fields
+    /// Takes samples to check them against documented calls: the list of processes has fields
     /// that Microsoft may move. Takes a few milliseconds.
     ///
     /// # Errors
@@ -33,25 +35,32 @@ impl WindowsSource {
             system: SystemReader::default(),
         };
         let mut sample = RawSample::default();
-        // The second read finds its memory in place, so private bytes hardly change after it.
+        // The first read makes room for the list, so that the next ones hardly allocate.
         source.sample(&mut sample)?;
-        source.sample(&mut sample)?;
-        let (key, private_bytes) = this_process().map_err(|error| SourceError::Windows {
-            call: "GetProcessMemoryInfo",
-            code: error.code().0,
-        })?;
-        let is_right = sample.processes.iter().any(|process| {
-            process.key == key
-                && process.private_bytes.abs_diff(private_bytes) <= PRIVATE_BYTES_TOLERANCE
-        });
-        if is_right {
-            Ok(source)
-        } else {
-            Err(SourceError::Unsupported {
-                reason: "the list of processes has an unknown layout".into(),
-            })
+        for _ in 0..CHECK_ATTEMPTS {
+            let (key, before) = documented()?;
+            source.sample(&mut sample)?;
+            let (_, after) = documented()?;
+            let expected = before.min(after).saturating_sub(PRIVATE_BYTES_TOLERANCE)
+                ..=before.max(after).saturating_add(PRIVATE_BYTES_TOLERANCE);
+            let agrees = |process: &RawProcess| {
+                process.key == key && expected.contains(&process.private_bytes)
+            };
+            if sample.processes.iter().any(agrees) {
+                return Ok(source);
+            }
         }
+        Err(SourceError::Unsupported {
+            reason: "the list of processes has an unknown layout".into(),
+        })
     }
+}
+
+fn documented() -> Result<(ProcessKey, u64), SourceError> {
+    this_process().map_err(|error| SourceError::Windows {
+        call: "GetProcessMemoryInfo",
+        code: error.code().0,
+    })
 }
 
 impl SystemSource for WindowsSource {
