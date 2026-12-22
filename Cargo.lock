@@ -79,6 +79,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tm-collector"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "tm-core",
+]
+
+[[package]]
 name = "tm-core"
 version = "0.1.0"
 

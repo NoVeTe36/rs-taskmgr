@@ -1,0 +1,13 @@
+[package]
+name = "tm-collector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tm-core = { path = "../tm-core" }
+
+[lints]
+workspace = true
