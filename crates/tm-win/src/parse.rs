@@ -143,10 +143,18 @@ mod tests {
             buffer.resize(start + size, 0);
             let entry = &mut buffer[start..];
             let is_last = number + 1 == names.len();
-            put(entry, NEXT_ENTRY_OFFSET, if is_last { 0 } else { size as u64 });
+            put(
+                entry,
+                NEXT_ENTRY_OFFSET,
+                if is_last { 0 } else { size as u64 },
+            );
             // Garbage around the fields must not leak into them.
             entry[4..8].fill(0xFF);
-            put(entry, IMAGE_NAME_LENGTH, 0xFFFF_FFFF_FFFF_0000 | name.len() as u64);
+            put(
+                entry,
+                IMAGE_NAME_LENGTH,
+                0xFFFF_FFFF_FFFF_0000 | name.len() as u64,
+            );
             put(entry, IMAGE_NAME_BUFFER, (BASE + start + FIXED_SIZE) as u64);
             put(entry, UNIQUE_PROCESS_ID, 100 + number as u64);
             entry[FIXED_SIZE..FIXED_SIZE + name.len()].copy_from_slice(name);
