@@ -15,6 +15,8 @@ use tm_collector::{
     Collector, OpenIcons, OpenSource, Pace, ProcessControl, ProcessDetails, SourceError,
 };
 
+use tm_core::History;
+
 use crate::actions::{Action, Elevation, Locate};
 use crate::confirm::Question;
 use crate::control::button;
@@ -188,6 +190,9 @@ impl Feed {
 pub(crate) struct TaskManager {
     collector: Collector,
     pub(crate) table: Table,
+    history: History,
+    /// When the snapshot in `table` was taken, by the clock of the source.
+    taken: Duration,
     /// The number of the snapshot in `table`. 0 before the first.
     shown: u64,
     shown_at: Option<Instant>,
@@ -268,6 +273,8 @@ impl TaskManager {
         Self {
             collector,
             table: Table::new(),
+            history: History::default(),
+            taken: Duration::ZERO,
             shown: 0,
             shown_at: None,
             details,
@@ -314,6 +321,8 @@ impl TaskManager {
             self.shown = latest.seq;
             self.shown_at = Some(cx.background_executor().now());
             self.stale = None;
+            self.taken = latest.at;
+            self.history.push(latest.at, &latest.system);
             self.table.show(latest);
             self.watch_age(cx);
         }
@@ -470,7 +479,12 @@ impl Render for TaskManager {
                 Some(problem) if self.shown == 0 => view.child(message(text::problem(problem))),
                 None if self.shown == 0 => view.child(message(text::LOADING.into())),
                 _ => view
-                    .child(overview::render(self.table.system(), theme))
+                    .child(overview::render(
+                        self.table.system(),
+                        &self.history,
+                        self.taken,
+                        theme,
+                    ))
                     .child(self.render_toolbar(theme, cx))
                     .children(self.render_warning(theme))
                     .child(self.render_list(theme, cx))

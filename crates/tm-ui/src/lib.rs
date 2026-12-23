@@ -7,6 +7,8 @@ mod actions;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod chart;
+#[cfg(windows)]
 mod confirm;
 #[cfg(windows)]
 mod control;

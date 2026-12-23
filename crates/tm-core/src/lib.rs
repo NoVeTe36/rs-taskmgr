@@ -8,6 +8,7 @@
 mod differ;
 mod folded;
 mod group;
+mod history;
 mod sample;
 mod snapshot;
 mod targets;
@@ -17,6 +18,7 @@ mod view;
 pub use differ::{Differ, LONGEST_GAP};
 pub use folded::Folded;
 pub use group::{AppGroup, group_by_app};
+pub use history::{HISTORY, History, Series};
 pub use sample::{
     Memory, ProcessKey, RawAdapter, RawCore, RawDisk, RawProcess, RawSample, RawSystem,
 };

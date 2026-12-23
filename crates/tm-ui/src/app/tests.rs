@@ -10,7 +10,8 @@ use tm_collector::{
     SourceError, SystemSource,
 };
 use tm_core::{
-    Column, DiskRate, Memory, NetworkRate, ProcessKey, RawProcess, RawSample, Snapshot, SystemRow,
+    Column, DiskRate, Memory, NetworkRate, ProcessKey, RawProcess, RawSample, Series, Snapshot,
+    SystemRow,
 };
 
 use super::*;
@@ -638,6 +639,8 @@ fn overview_keeps_its_height(cx: &mut TestAppContext) {
                     ..Snapshot::default()
                 };
                 test.view.update(test.cx, |view, cx| {
+                    view.taken += Duration::from_secs(1);
+                    view.history.push(view.taken, &snapshot.system);
                     view.table.show(Arc::new(snapshot));
                     cx.notify();
                 });
@@ -1344,4 +1347,16 @@ fn slow_icons_do_not_stop_the_table(cx: &mut TestAppContext) {
     assert_eq!(edges(&mut test), before);
     let shown = test.view.update(test.cx, |view, _| icons(view));
     assert_eq!(shown, 3);
+}
+
+#[gpui::test]
+fn charts_are_there_and_follow_the_snapshots(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    for chart in ["chart-Cpu", "chart-Memory", "chart-Disk", "chart-Network"] {
+        let size = test.cx.debug_bounds(chart).unwrap().size;
+        assert!(size.width > px(60.0) && size.height > px(20.0), "{chart}");
+    }
+    let count = |view: &TaskManager| view.history.points(Series::Memory, view.taken).count();
+    let first = test.view.read_with(test.cx, |view, _| count(view));
+    test.wait_until(|view| count(view) > first + 5);
 }

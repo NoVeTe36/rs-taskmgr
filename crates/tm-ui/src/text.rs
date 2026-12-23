@@ -40,6 +40,8 @@ pub const MEMORY: &str = "RAM";
 pub const DISK: &str = "Đĩa";
 pub const READ: &str = "đọc";
 pub const WRITTEN: &str = "ghi";
+/// Before the largest value of a chart.
+pub const PEAK: &str = "đỉnh";
 pub const NETWORK: &str = "Mạng";
 pub const EVERY_SECOND: &str = "1 giây";
 pub const EVERY_TWO_SECONDS: &str = "2 giây";
