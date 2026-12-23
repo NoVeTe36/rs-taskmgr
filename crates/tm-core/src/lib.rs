@@ -1,0 +1,22 @@
+//! What the task manager knows about processes, without asking Windows for anything.
+//!
+//! [`Differ`] turns raw counters into rates and a list of changes;
+//! [`arrange`], [`arrange_tree`] and [`group_by_app`] turn those into lines on the screen. No I/O, no clock, no threads.
+
+#![forbid(unsafe_code)]
+
+mod differ;
+mod group;
+mod sample;
+mod snapshot;
+mod tree;
+mod view;
+
+pub use differ::{Differ, LONGEST_GAP};
+pub use group::{AppGroup, group_by_app};
+pub use sample::{
+    Memory, ProcessKey, RawAdapter, RawCore, RawDisk, RawProcess, RawSample, RawSystem,
+};
+pub use snapshot::{Change, DiskRate, NetworkRate, ProcessRow, Snapshot, SystemRow};
+pub use tree::find_parents;
+pub use view::{Column, Sort, TreeRow, arrange, arrange_tree};

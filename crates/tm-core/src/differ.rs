@@ -1,0 +1,489 @@
+use std::collections::HashMap;
+use std::time::Duration;
+
+use crate::sample::{ProcessKey, RawAdapter, RawCore, RawDisk, RawProcess, RawSample};
+use crate::snapshot::{Change, DiskRate, NetworkRate, ProcessRow, Snapshot, SystemRow};
+use crate::tree::find_parents;
+
+/// Samples further apart than this give no rates: the computer was probably asleep between them.
+pub const LONGEST_GAP: Duration = Duration::from_secs(10);
+
+/// Compares each sample with the one before it.
+#[derive(Debug, Default)]
+pub struct Differ {
+    previous: RawSample,
+    /// The rows made from `previous.processes`, in the same order.
+    rows: Vec<ProcessRow>,
+    /// Where each key is in `previous.processes` and `rows`.
+    index: HashMap<ProcessKey, usize>,
+    /// Emptied and refilled on each sample, to reuse its memory.
+    next_index: HashMap<ProcessKey, usize>,
+    seq: u64,
+    /// `previous` can be compared with for rates.
+    has_baseline: bool,
+}
+
+impl Differ {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Makes a snapshot of `sample`, and swaps `sample` for the previous one so that its memory
+    /// can be used again.
+    pub fn advance(&mut self, sample: &mut RawSample) -> Snapshot {
+        let elapsed = self.elapsed(sample.at);
+        let cores = sample.system.cores.len();
+        let parents = find_parents(&sample.processes);
+
+        let mut change = Change::default();
+        let mut rows = Vec::with_capacity(sample.processes.len());
+        self.next_index.clear();
+        for (position, process) in sample.processes.iter().enumerate() {
+            let known = self.index.get(&process.key).copied();
+            let before = known.and_then(|index| self.previous.processes.get(index));
+            let mut row = process_row(process, before, elapsed, cores);
+            row.parent = parents.get(&process.key).copied();
+            match known.and_then(|index| self.rows.get(index)) {
+                None => change.added.push(row.key),
+                Some(old) if *old != row => change.changed.push(row.key),
+                Some(_) => {}
+            }
+            self.next_index.insert(process.key, position);
+            rows.push(row);
+        }
+        let ended = |key: &ProcessKey| !self.next_index.contains_key(key);
+        change.removed = self.rows.iter().map(|row| row.key).filter(ended).collect();
+
+        let system = self.system_row(sample, elapsed);
+        self.seq += 1;
+        self.has_baseline = true;
+        self.rows.clone_from(&rows);
+        std::mem::swap(&mut self.index, &mut self.next_index);
+        std::mem::swap(&mut self.previous, sample);
+        Snapshot {
+            seq: self.seq,
+            at: self.previous.at,
+            processes: rows,
+            system,
+            change,
+        }
+    }
+
+    /// Makes the next sample a new starting point, without rates. `seq` and the list of changes
+    /// carry on.
+    pub fn reset(&mut self) {
+        self.has_baseline = false;
+    }
+
+    /// Time since the previous sample, if rates can be worked out from it.
+    fn elapsed(&self, at: Duration) -> Option<Duration> {
+        let elapsed = at.saturating_sub(self.previous.at);
+        (self.has_baseline && !elapsed.is_zero() && elapsed <= LONGEST_GAP).then_some(elapsed)
+    }
+
+    fn system_row(&self, sample: &RawSample, elapsed: Option<Duration>) -> SystemRow {
+        let (before, now) = (&self.previous.system, &sample.system);
+        let mut row = SystemRow {
+            memory: now.memory,
+            ..SystemRow::default()
+        };
+        let Some(elapsed) = elapsed else {
+            return row;
+        };
+        if !now.cores.is_empty() && before.cores.len() == now.cores.len() {
+            let loads = || before.cores.iter().zip(&now.cores).map(core_load);
+            row.core_percent = loads().map(|(busy, total)| percent(busy, total)).collect();
+            let (busy, total) = loads().fold((0, 0), |sum, load| (sum.0 + load.0, sum.1 + load.1));
+            row.cpu_percent = Some(percent(busy, total));
+        }
+        if let (Some(before), Some(now)) = (&before.disks, &now.disks) {
+            row.disks = Some(disk_rates(before, now, elapsed));
+        }
+        if let (Some(before), Some(now)) = (&before.adapters, &now.adapters) {
+            row.network = Some(network_rate(before, now, elapsed));
+        }
+        row
+    }
+}
+
+fn process_row(
+    now: &RawProcess,
+    before: Option<&RawProcess>,
+    elapsed: Option<Duration>,
+    cores: usize,
+) -> ProcessRow {
+    let compared = before.zip(elapsed);
+    ProcessRow {
+        key: now.key,
+        parent: None,
+        name: now.name.clone(),
+        image_path: now.image_path.clone(),
+        cpu_percent: compared.filter(|_| cores > 0).map(|(before, elapsed)| {
+            let available = elapsed.as_nanos() as u64 / 100 * cores as u64;
+            percent(now.cpu_time.saturating_sub(before.cpu_time), available)
+        }),
+        working_set: now.working_set,
+        private_bytes: now.private_bytes,
+        io_per_sec: compared.map(|(before, elapsed)| {
+            let read = now.read_bytes.saturating_sub(before.read_bytes);
+            let written = now.write_bytes.saturating_sub(before.write_bytes);
+            per_second(read.saturating_add(written), elapsed)
+        }),
+    }
+}
+
+/// Busy time and total time of one core between two samples.
+fn core_load((before, now): (&RawCore, &RawCore)) -> (u64, u64) {
+    let idle = now.idle.saturating_sub(before.idle);
+    let total = now.kernel.saturating_sub(before.kernel) + now.user.saturating_sub(before.user);
+    (total.saturating_sub(idle), total)
+}
+
+/// Rates of the disks that are in both samples.
+fn disk_rates(before: &[RawDisk], now: &[RawDisk], elapsed: Duration) -> Vec<DiskRate> {
+    now.iter()
+        .filter_map(|now| {
+            let before = before.iter().find(|before| before.id == now.id)?;
+            let clock = now.clock.saturating_sub(before.clock);
+            let idle = now.idle.saturating_sub(before.idle);
+            Some(DiskRate {
+                id: now.id,
+                read_per_sec: per_second(now.read_bytes.saturating_sub(before.read_bytes), elapsed),
+                write_per_sec: per_second(
+                    now.write_bytes.saturating_sub(before.write_bytes),
+                    elapsed,
+                ),
+                busy_percent: percent(clock.saturating_sub(idle), clock),
+            })
+        })
+        .collect()
+}
+
+/// Total of the adapters that are in both samples.
+fn network_rate(before: &[RawAdapter], now: &[RawAdapter], elapsed: Duration) -> NetworkRate {
+    let (mut received, mut sent) = (0u64, 0u64);
+    for now in now {
+        if let Some(before) = before.iter().find(|before| before.luid == now.luid) {
+            received = received.saturating_add(now.received.saturating_sub(before.received));
+            sent = sent.saturating_add(now.sent.saturating_sub(before.sent));
+        }
+    }
+    NetworkRate {
+        received_per_sec: per_second(received, elapsed),
+        sent_per_sec: per_second(sent, elapsed),
+    }
+}
+
+/// 0 when `total` is 0, and never more than 100: the counters are not read at the same instant.
+fn percent(part: u64, total: u64) -> f32 {
+    if total == 0 {
+        return 0.0;
+    }
+    (100.0 * part as f64 / total as f64).min(100.0) as f32
+}
+
+fn per_second(bytes: u64, elapsed: Duration) -> u64 {
+    (bytes as f64 / elapsed.as_secs_f64()) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::*;
+    use crate::sample::RawSystem;
+
+    const SECOND: u64 = 10_000_000;
+    const MB: u64 = 1_000_000;
+
+    fn process(pid: u32, created: u64) -> RawProcess {
+        RawProcess {
+            key: ProcessKey { pid, created },
+            parent_pid: 0,
+            name: OsStr::new("a.exe").into(),
+            image_path: None,
+            cpu_time: 0,
+            working_set: 0,
+            private_bytes: 0,
+            read_bytes: 0,
+            write_bytes: 0,
+        }
+    }
+
+    fn sample(seconds: u64, processes: Vec<RawProcess>) -> RawSample {
+        RawSample {
+            at: Duration::from_secs(seconds),
+            processes,
+            system: RawSystem {
+                cores: vec![RawCore::default(); 4],
+                ..RawSystem::default()
+            },
+        }
+    }
+
+    /// The snapshot of the last sample, after all the others.
+    fn last<const N: usize>(samples: [RawSample; N]) -> Snapshot {
+        let mut differ = Differ::new();
+        let mut last = Snapshot::default();
+        for mut sample in samples {
+            last = differ.advance(&mut sample);
+        }
+        last
+    }
+
+    #[test]
+    fn first_sample_has_no_rates() {
+        let snapshot = last([sample(1, vec![process(4, 1), process(8, 2)])]);
+        assert_eq!(snapshot.seq, 1);
+        let keys: Vec<_> = snapshot.processes.iter().map(|row| row.key).collect();
+        assert_eq!(snapshot.change.added, keys);
+        assert_eq!(keys.len(), 2);
+        assert!(
+            snapshot
+                .processes
+                .iter()
+                .all(|row| row.cpu_percent.is_none())
+        );
+        assert!(
+            snapshot
+                .processes
+                .iter()
+                .all(|row| row.io_per_sec.is_none())
+        );
+        assert_eq!(snapshot.system.cpu_percent, None);
+    }
+
+    #[test]
+    fn cpu_uses_elapsed_time_and_all_cores() {
+        let mut busy = process(4, 1);
+        busy.cpu_time = SECOND;
+        let snapshot = last([sample(1, vec![process(4, 1)]), sample(3, vec![busy])]);
+        assert_eq!(snapshot.processes[0].cpu_percent, Some(12.5));
+        assert_eq!(snapshot.change.changed, [snapshot.processes[0].key]);
+    }
+
+    #[test]
+    fn io_adds_reads_and_writes() {
+        let mut after = process(4, 1);
+        after.read_bytes = 3 * MB;
+        after.write_bytes = MB;
+        let snapshot = last([sample(1, vec![process(4, 1)]), sample(3, vec![after])]);
+        assert_eq!(snapshot.processes[0].io_per_sec, Some(2 * MB));
+    }
+
+    #[test]
+    fn reused_pid_is_a_new_process() {
+        let mut new = process(4, 9);
+        new.cpu_time = SECOND;
+        let snapshot = last([sample(1, vec![process(4, 1)]), sample(2, vec![new])]);
+        assert_eq!(snapshot.processes[0].cpu_percent, None);
+        assert_eq!(snapshot.processes[0].io_per_sec, None);
+        assert_eq!(snapshot.change.removed, [ProcessKey { pid: 4, created: 1 }]);
+        assert_eq!(snapshot.change.added, [ProcessKey { pid: 4, created: 9 }]);
+        assert!(snapshot.change.changed.is_empty());
+    }
+
+    #[test]
+    fn counter_going_backwards_gives_zero() {
+        let mut before = sample(1, vec![process(4, 1)]);
+        before.processes[0].cpu_time = SECOND;
+        before.processes[0].read_bytes = MB;
+        before.system.cores = vec![RawCore {
+            idle: 5,
+            kernel: 9,
+            user: 9,
+        }];
+        before.system.disks = Some(vec![RawDisk {
+            id: 0,
+            read_bytes: MB,
+            write_bytes: MB,
+            idle: 9,
+            clock: 9,
+        }]);
+        before.system.adapters = Some(vec![RawAdapter {
+            luid: 1,
+            received: 9,
+            sent: 9,
+        }]);
+        let mut after = sample(2, vec![process(4, 1)]);
+        after.system.cores = vec![RawCore::default()];
+        after.system.disks = Some(vec![RawDisk::default()]);
+        after.system.adapters = Some(vec![RawAdapter {
+            luid: 1,
+            received: 0,
+            sent: 0,
+        }]);
+
+        let snapshot = last([before, after]);
+        assert_eq!(snapshot.processes[0].cpu_percent, Some(0.0));
+        assert_eq!(snapshot.processes[0].io_per_sec, Some(0));
+        assert_eq!(snapshot.system.cpu_percent, Some(0.0));
+        assert_eq!(snapshot.system.network, Some(NetworkRate::default()));
+        let disk = snapshot.system.disks.unwrap()[0];
+        assert_eq!(
+            (disk.read_per_sec, disk.write_per_sec, disk.busy_percent),
+            (0, 0, 0.0)
+        );
+    }
+
+    #[test]
+    fn long_gap_drops_rates() {
+        let gap = LONGEST_GAP.as_secs();
+        let at_limit = last([
+            sample(1, vec![process(4, 1)]),
+            sample(1 + gap, vec![process(4, 1)]),
+        ]);
+        assert_eq!(at_limit.processes[0].cpu_percent, Some(0.0));
+        let past = last([
+            sample(1, vec![process(4, 1)]),
+            sample(2 + gap, vec![process(4, 1)]),
+        ]);
+        assert_eq!(past.processes[0].cpu_percent, None);
+        assert_eq!(past.processes[0].io_per_sec, None);
+        assert_eq!(past.system.cpu_percent, None);
+        assert!(past.change.added.is_empty());
+    }
+
+    #[test]
+    fn zero_elapsed_gives_no_rates() {
+        let snapshot = last([
+            sample(1, vec![process(4, 1)]),
+            sample(1, vec![process(4, 1)]),
+        ]);
+        assert_eq!(snapshot.processes[0].cpu_percent, None);
+        assert_eq!(snapshot.processes[0].io_per_sec, None);
+    }
+
+    #[test]
+    fn removed_disk_and_adapter_are_ignored() {
+        let disk = |id, bytes, clock| RawDisk {
+            id,
+            read_bytes: bytes,
+            write_bytes: 0,
+            idle: clock / 4,
+            clock,
+        };
+        let adapter = |luid, received| RawAdapter {
+            luid,
+            received,
+            sent: 0,
+        };
+        let mut before = sample(1, vec![]);
+        before.system.disks = Some(vec![disk(0, 0, 0), disk(1, 7 * MB, 0)]);
+        before.system.adapters = Some(vec![adapter(10, 0), adapter(11, 7 * MB)]);
+        let mut after = sample(3, vec![]);
+        after.system.disks = Some(vec![disk(0, 2 * MB, 100), disk(2, 9 * MB, 100)]);
+        after.system.adapters = Some(vec![adapter(12, 9 * MB), adapter(10, 4 * MB)]);
+
+        let system = last([before, after]).system;
+        assert_eq!(
+            system.disks,
+            Some(vec![DiskRate {
+                id: 0,
+                read_per_sec: MB,
+                write_per_sec: 0,
+                busy_percent: 75.0,
+            }])
+        );
+        assert_eq!(
+            system.network,
+            Some(NetworkRate {
+                received_per_sec: 2 * MB,
+                sent_per_sec: 0
+            })
+        );
+    }
+
+    #[test]
+    fn missing_system_part_keeps_processes() {
+        let mut bare = sample(2, vec![process(4, 1), process(8, 1)]);
+        bare.system = RawSystem::default();
+        let snapshot = last([sample(1, vec![process(4, 1)]), bare]);
+        assert_eq!(snapshot.processes.len(), 2);
+        assert_eq!(snapshot.system, SystemRow::default());
+        assert_eq!(snapshot.processes[0].cpu_percent, None);
+        assert_eq!(snapshot.processes[0].io_per_sec, Some(0));
+    }
+
+    #[test]
+    fn idle_process_is_not_counted_as_load() {
+        let mut idle = process(0, 0);
+        idle.cpu_time = 3 * SECOND;
+        let mut after = sample(2, vec![idle]);
+        after.system.cores = vec![
+            RawCore {
+                idle: 75,
+                kernel: 80,
+                user: 20,
+            },
+            RawCore {
+                idle: 100,
+                kernel: 100,
+                user: 0,
+            },
+            RawCore {
+                idle: 100,
+                kernel: 100,
+                user: 0,
+            },
+            RawCore {
+                idle: 100,
+                kernel: 100,
+                user: 0,
+            },
+        ];
+        let system = last([sample(1, vec![process(0, 0)]), after]).system;
+        assert_eq!(system.cpu_percent, Some(6.25));
+        assert_eq!(system.core_percent, [25.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn skipped_snapshot_does_not_follow() {
+        let at = |seq| Snapshot {
+            seq,
+            ..Snapshot::default()
+        };
+        assert!(!at(5).follows(3));
+        assert!(at(4).follows(3));
+        assert!(!at(3).follows(3));
+    }
+
+    #[test]
+    fn rows_know_their_parent() {
+        let mut child = process(8, 2);
+        child.parent_pid = 4;
+        let snapshot = last([sample(1, vec![process(4, 1), child])]);
+        assert_eq!(snapshot.processes[0].parent, None);
+        assert_eq!(
+            snapshot.processes[1].parent,
+            Some(snapshot.processes[0].key)
+        );
+    }
+
+    #[test]
+    fn reset_drops_rates_once_but_keeps_changes_right() {
+        let mut differ = Differ::new();
+        differ.advance(&mut sample(1, vec![process(4, 1), process(8, 1)]));
+        differ.reset();
+        let after_reset = differ.advance(&mut sample(2, vec![process(4, 1)]));
+        assert_eq!(after_reset.seq, 2);
+        assert_eq!(after_reset.processes[0].cpu_percent, None);
+        assert!(after_reset.change.added.is_empty());
+        assert_eq!(
+            after_reset.change.removed,
+            [ProcessKey { pid: 8, created: 1 }]
+        );
+        let next = differ.advance(&mut sample(3, vec![process(4, 1)]));
+        assert_eq!(next.processes[0].cpu_percent, Some(0.0));
+    }
+
+    #[test]
+    fn advance_hands_back_the_old_sample_for_reuse() {
+        let mut differ = Differ::new();
+        differ.advance(&mut sample(1, vec![process(4, 1)]));
+        let mut second = sample(2, vec![process(8, 1)]);
+        differ.advance(&mut second);
+        assert_eq!(second, sample(1, vec![process(4, 1)]));
+    }
+}
