@@ -281,7 +281,7 @@ impl TaskManager {
                 }
             }
         });
-        Self {
+        let mut view = Self {
             collector,
             table: Table::new(),
             history: History::default(),
@@ -324,7 +324,11 @@ impl TaskManager {
                     this.apply_pace(cx);
                 });
             }),
-        }
+        };
+        // The first snapshot is mostly there before the window. The first frame shows it, instead of
+        // the one after the wake.
+        view.refresh(cx);
+        view
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {

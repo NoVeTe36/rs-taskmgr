@@ -1,6 +1,6 @@
 //! `watch` measures a running process, `collect` gives it one to measure, `snapshot` prints what the
 //! collector sees and `views` times sorting and grouping. `open` and `scroll` run the window, built
-//! with the feature `measure`.
+//! with the feature `measure`, and `gpus` times the start of each graphics adapter.
 //! Exit code: 0 when it worked, 2 when it did not.
 
 use std::ffi::OsStr;
@@ -18,6 +18,7 @@ const USAGE: &str = "usage:
   tm-bench collect --interval-ms <N> --seconds <N>
   tm-bench snapshot [--sort cpu|memory|io] [--top <N>]
   tm-bench views --rows <N>
+  tm-bench gpus
   tm-bench open --exe <rs-taskmgr.exe> --runs <N>
   tm-bench scroll --exe <rs-taskmgr.exe> --seconds <N> [--stall-source]";
 
@@ -55,6 +56,11 @@ fn run() -> Result<()> {
             let rows = rows.parse().context("--rows is not a whole number")?;
             let json = tm_bench::views::report(rows).context("--rows must be at least 1")?;
             print!("{json}");
+            Ok(())
+        }
+        #[cfg(windows)]
+        ["gpus"] => {
+            print!("{}", tm_bench::gpus::report()?);
             Ok(())
         }
         ["open", "--exe", _, "--runs", runs] => {
