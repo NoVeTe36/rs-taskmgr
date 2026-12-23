@@ -1,7 +1,7 @@
 use gpui::{
     AccessibleAction, AnyElement, App, Context, DispatchPhase, KeyBinding, MouseButton,
     MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, ScrollStrategy, Window, actions, canvas,
-    div, point, prelude::*, px, uniform_list,
+    div, img, point, prelude::*, px, uniform_list,
 };
 use tm_core::Column;
 
@@ -15,6 +15,7 @@ use crate::theme::Theme;
 
 const ROW_HEIGHT: Pixels = px(28.0);
 const INDENT: f32 = 16.0;
+const ICON_SIZE: Pixels = px(16.0);
 /// Deeper lines are not indented further, so that their names stay in the column.
 const DEEPEST_INDENT: u16 = 12;
 const SCROLLBAR_WIDTH: Pixels = px(12.0);
@@ -168,7 +169,7 @@ impl TaskManager {
     }
 
     fn render_line(
-        &self,
+        &mut self,
         position: usize,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -202,6 +203,15 @@ impl TaskManager {
         let cell = |(_, value): (Column, String)| div().w_full().px_2().text_right().child(value);
 
         let arrow = self.render_arrow(position, line, &item, theme, cx);
+        let program = self.table.program(position);
+        let icon = program.and_then(|(app, path)| self.icons.get(app, path));
+        // Takes its place before it is there, so that the names stay in line.
+        let icon = div()
+            .debug_selector(|| format!("icon-{position}"))
+            .size(ICON_SIZE)
+            .mr(px(6.0))
+            .flex_none()
+            .children(icon.map(|icon| img(icon).size_full()));
         let depth = f32::from(line.depth().min(DEEPEST_INDENT));
         let name = div()
             .flex()
@@ -209,6 +219,7 @@ impl TaskManager {
             .overflow_hidden()
             .pl(px(4.0 + INDENT * depth))
             .child(arrow)
+            .child(icon)
             .child(div().flex_1().min_w_0().truncate().child(name));
         let row = columns(name, numbers.map(cell))
             .id(position)

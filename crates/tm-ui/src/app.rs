@@ -11,12 +11,15 @@ use gpui::{
     Subscription, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
     WindowOptions, WindowVisibility, actions, div, prelude::*, px, size,
 };
-use tm_collector::{Collector, OpenSource, Pace, ProcessControl, ProcessDetails, SourceError};
+use tm_collector::{
+    Collector, OpenIcons, OpenSource, Pace, ProcessControl, ProcessDetails, SourceError,
+};
 
 use crate::actions::{Action, Elevation, Locate};
 use crate::confirm::Question;
 use crate::control::button;
 use crate::details::Answer;
+use crate::icons::{Found, Icons};
 use crate::input::{self, Changed, TextInput};
 use crate::list::{self, Grab};
 use crate::menu::{self, Menu};
@@ -85,14 +88,15 @@ pub struct Services {
     pub locate: Locate,
     /// `None` in a program that has administrator rights already.
     pub elevation: Option<Arc<dyn Elevation>>,
+    pub open_icons: OpenIcons,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum UiError {
     #[error("cannot open the window")]
     Window(#[source] Box<dyn Error + Send + Sync>),
-    #[error("cannot start the sampling thread")]
-    Collector(#[source] io::Error),
+    #[error("cannot start a thread")]
+    Thread(#[source] io::Error),
 }
 
 /// Shows the window, and returns once it is closed.
@@ -115,8 +119,11 @@ pub(crate) fn start(
         control,
         locate,
         elevation,
+        open_icons,
     } = services;
-    let feed = Feed::start(open_source, FIRST_RHYTHM.pace()).map_err(UiError::Collector)?;
+    let feed = Feed::start(open_source, FIRST_RHYTHM.pace()).map_err(UiError::Thread)?;
+
+    let icons = Icons::start(open_icons).map_err(UiError::Thread)?;
 
     let failure = Rc::new(RefCell::new(None));
     let failed = failure.clone();
@@ -138,7 +145,7 @@ pub(crate) fn start(
         };
         let opening = cx.open_window(options, |window, cx| {
             let view = cx.new(|cx| {
-                let mut view = TaskManager::new(feed, details, control, locate, window, cx);
+                let mut view = TaskManager::new(feed, icons, details, control, locate, window, cx);
                 view.elevation = elevation;
                 view
             });
@@ -206,11 +213,13 @@ pub(crate) struct TaskManager {
     pub(crate) menu: Option<Menu>,
     pub(crate) menu_focus: FocusHandle,
     filter: Entity<TextInput>,
+    pub(crate) icons: Icons,
     pub(crate) scroll: UniformListScrollHandle,
     pub(crate) list_focus: FocusHandle,
     pub(crate) grab: Option<Grab>,
     /// Ends with the view.
     _listening: Task<()>,
+    _reading_icons: Task<()>,
     _filtering: Subscription,
     _appearance: Subscription,
     _visibility: Subscription,
@@ -219,6 +228,7 @@ pub(crate) struct TaskManager {
 impl TaskManager {
     fn new(
         feed: Feed,
+        (icons, found): (Icons, Receiver<Found>),
         details: Arc<dyn ProcessDetails>,
         control: Arc<dyn ProcessControl>,
         locate: Locate,
@@ -233,6 +243,24 @@ impl TaskManager {
         let listening = cx.spawn(async move |this, cx| {
             while wakes.recv().await.is_ok() {
                 if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                    return;
+                }
+            }
+        });
+        let reading_icons = cx.spawn(async move |this, cx| {
+            while let Ok(first) = found.recv().await {
+                let shown = this.update(cx, |this, cx| {
+                    // All that are here by now, for one frame.
+                    for icon in
+                        std::iter::once(first).chain(std::iter::from_fn(|| found.try_recv().ok()))
+                    {
+                        for gone in this.icons.keep(icon) {
+                            cx.drop_image(gone, None);
+                        }
+                    }
+                    cx.notify();
+                });
+                if shown.is_err() {
                     return;
                 }
             }
@@ -262,10 +290,12 @@ impl TaskManager {
                 cx.notify();
             }),
             filter,
+            icons,
             scroll: UniformListScrollHandle::new(),
             list_focus,
             grab: None,
             _listening: listening,
+            _reading_icons: reading_icons,
             _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
             _visibility: window.observe_window_visibility(move |visibility, _, cx| {
                 // Fails only when the view is gone.

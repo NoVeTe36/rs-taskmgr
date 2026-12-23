@@ -12,6 +12,8 @@ mod elevate;
 #[cfg(windows)]
 mod explorer;
 #[cfg(windows)]
+mod icon;
+#[cfg(windows)]
 mod message;
 #[cfg(windows)]
 mod ntapi;
@@ -35,6 +37,8 @@ pub use details::WindowsDetails;
 pub use elevate::{is_elevated, parent_id, run_elevated};
 #[cfg(windows)]
 pub use explorer::show_in_folder;
+#[cfg(windows)]
+pub use icon::WindowsIcons;
 #[cfg(windows)]
 pub use message::show_error;
 #[cfg(windows)]

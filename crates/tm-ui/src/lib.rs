@@ -15,6 +15,8 @@ mod details;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod format;
 #[cfg(windows)]
+mod icons;
+#[cfg(windows)]
 mod input;
 #[cfg(windows)]
 mod list;

@@ -6,8 +6,8 @@ use std::thread;
 
 use gpui::{Entity, Modifiers, MouseButton, ScrollStrategy, TestAppContext, VisualTestContext};
 use tm_collector::{
-    Closing, ControlError, Details, DetailsError, ElevateError, Left, Priority, SourceError,
-    SystemSource,
+    Closing, ControlError, Details, DetailsError, ElevateError, Icon, IconSource, Left, Priority,
+    SourceError, SystemSource,
 };
 use tm_core::{
     Column, DiskRate, Memory, NetworkRate, ProcessKey, RawProcess, RawSample, Snapshot, SystemRow,
@@ -202,10 +202,31 @@ impl ProcessControl for FakeControl {
     }
 }
 
+/// Has the same picture for every program.
+struct FakeIcons {
+    asked: Arc<Mutex<Vec<String>>>,
+    /// While a test holds this lock, reading hangs.
+    hang: Arc<Mutex<()>>,
+}
+
+impl IconSource for FakeIcons {
+    fn icon(&mut self, path: &OsStr) -> Option<Icon> {
+        let path = path.to_string_lossy().into_owned();
+        self.asked.lock().unwrap().push(path);
+        drop(self.hang.lock().unwrap());
+        Some(Icon {
+            size: 1,
+            bgra: vec![255; 4],
+        })
+    }
+}
+
 struct Test<'a> {
     world: World,
     details: Arc<FakeDetails>,
     control: Arc<FakeControl>,
+    icons_asked: Arc<Mutex<Vec<String>>>,
+    icons_hang: Arc<Mutex<()>>,
     /// Files that were shown in their folder.
     located: Arc<Mutex<Vec<String>>>,
     /// GPUI's test scheduler panics when another thread wakes it. So the wakes of the collector
@@ -229,6 +250,12 @@ impl<'a> Test<'a> {
         let known = details.clone();
         let control = Arc::new(FakeControl::default());
         let controlling = control.clone();
+        let (icons_asked, icons_hang) = (Arc::default(), Arc::default());
+        let source = FakeIcons {
+            asked: Arc::clone(&icons_asked),
+            hang: Arc::clone(&icons_hang),
+        };
+        let icons = Icons::start(Box::new(|| Some(Box::new(source)))).unwrap();
         let located = Arc::new(Mutex::new(Vec::new()));
         let files = located.clone();
         let locate: Locate = Arc::new(move |path| {
@@ -241,7 +268,7 @@ impl<'a> Test<'a> {
             wakes: received,
         };
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut view = TaskManager::new(feed, known, controlling, locate, window, cx);
+            let mut view = TaskManager::new(feed, icons, known, controlling, locate, window, cx);
             view.table.set_layout(Layout::Flat);
             view.table.sort_by(Column::WorkingSet);
             view
@@ -250,6 +277,8 @@ impl<'a> Test<'a> {
             world,
             details,
             control,
+            icons_asked,
+            icons_hang,
             located,
             wakes,
             passed_on,
@@ -1253,4 +1282,66 @@ fn no_shield_without_a_use(cx: &mut TestAppContext) {
     test.wait_until(|view| matches!(state(view), Some(State::Failed(_))));
     // As in a program that already has the rights.
     assert!(test.cx.debug_bounds("elevate").is_none());
+}
+
+/// Two apps with a path, of which one runs twice, and one process without.
+fn with_paths(first: u64) -> Vec<RawProcess> {
+    let at = |pid, path: &str, working_set| RawProcess {
+        image_path: Some(OsStr::new(path).into()),
+        ..process(pid, 0, "x.exe", working_set)
+    };
+    vec![
+        at(11, r"C:\A\x.exe", first),
+        at(12, r"c:\a\X.EXE", 900),
+        at(13, r"\\far\away\x.exe", 800),
+        process(14, 0, "secret.exe", 700),
+    ]
+}
+
+fn icons(view: &mut TaskManager) -> usize {
+    let programs = (0..view.table.lines().len()).filter_map(|line| {
+        let (app, path) = view.table.program(line)?;
+        Some((app.clone(), path.clone()))
+    });
+    let programs: Vec<_> = programs.collect();
+    let shown = programs
+        .iter()
+        .filter_map(|(app, path)| view.icons.get(app, path));
+    shown.count()
+}
+
+#[gpui::test]
+fn each_path_is_read_once(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.change(with_paths(5000));
+    let first = test.view.read_with(test.cx, |view, _| view.shown);
+    test.wait_until(|view| view.shown > first + 50);
+    let asked = test.icons_asked.lock().unwrap().clone();
+    assert_eq!(asked, [r"C:\A\x.exe", r"\\far\away\x.exe"]);
+    let shown = test.view.update(test.cx, |view, _| icons(view));
+    assert_eq!(shown, 3);
+}
+
+#[gpui::test]
+fn slow_icons_do_not_stop_the_table(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    let (hang, asked) = (test.icons_hang.clone(), test.icons_asked.clone());
+    let hang = hang.lock().unwrap();
+    test.change(with_paths(5000));
+    test.wait_until(|_| asked.lock().unwrap().len() == 1);
+    test.change(with_paths(6000));
+    test.cx.simulate_keystrokes("down");
+    assert_eq!(test.selected(), Some(key(11)));
+    // The space is there before the icon, and also for a process that has none.
+    let edges = |test: &mut Test| {
+        ["icon-0", "icon-2", "icon-3"].map(|icon| test.cx.debug_bounds(icon).unwrap())
+    };
+    let before = edges(&mut test);
+    assert!(before.iter().all(|icon| icon.size.width == px(16.0)));
+    drop(hang);
+    test.wait_until(|_| asked.lock().unwrap().len() == 2);
+    pass(&mut test, Duration::from_millis(100));
+    assert_eq!(edges(&mut test), before);
+    let shown = test.view.update(test.cx, |view, _| icons(view));
+    assert_eq!(shown, 3);
 }

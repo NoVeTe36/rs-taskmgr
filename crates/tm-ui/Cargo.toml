@@ -16,6 +16,7 @@ tm-core = { path = "../tm-core" }
 async-channel.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+image.workspace = true
 thiserror.workspace = true
 tm-collector = { path = "../tm-collector" }
 unicode-segmentation.workspace = true

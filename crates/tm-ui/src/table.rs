@@ -233,6 +233,17 @@ impl Table {
         })
     }
 
+    /// The program of a line: its folded path, and the path itself, if Windows tells.
+    #[must_use]
+    pub fn program(&self, line: usize) -> Option<(&Arc<OsStr>, &Arc<OsStr>)> {
+        let row = match *self.lines.get(line)? {
+            Line::Process { row, .. } => row,
+            Line::App { group, .. } => *self.groups.get(group)?.members.first()?,
+        };
+        let row = self.snapshot.processes.get(row)?;
+        Some((&row.folded.app, row.image_path.as_ref()?))
+    }
+
     #[must_use]
     pub fn item(&self, line: usize) -> Option<Item> {
         Some(match *self.lines.get(line)? {
