@@ -31,8 +31,8 @@ jobs:
           cargo clippy --locked --all-targets --features tm-app/measure -- -D warnings
           cargo build --locked --release -p tm-app --features measure
           Copy-Item target/release/rs-taskmgr.exe out/rs-taskmgr-measure.exe
-          out/tm-bench.exe open --exe out/rs-taskmgr-measure.exe --runs 3
-          out/tm-bench.exe scroll --exe out/rs-taskmgr-measure.exe --seconds 5 --stall-source
+          # Shows that measuring works. The numbers of this machine mean nothing.
+          ci/measure.ps1 -Bin out -Out out/measured -LongSeconds 10 -ShortSeconds 5 -Runs 3
         shell: pwsh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
