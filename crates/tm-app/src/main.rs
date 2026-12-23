@@ -3,6 +3,8 @@
 // A release build has no console window; a debug build keeps one for its messages.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod elevated;
 #[cfg(all(windows, feature = "measure"))]
 mod measure;
 
@@ -10,6 +12,9 @@ use std::process::ExitCode;
 
 #[cfg(windows)]
 fn main() -> ExitCode {
+    if let Some(code) = elevated::run(&tm_win::WindowsControl) {
+        return code;
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -34,6 +39,7 @@ fn run() -> anyhow::Result<()> {
         details: Arc::new(WindowsDetails),
         control: Arc::new(WindowsControl),
         locate: Arc::new(tm_win::show_in_folder),
+        elevation: (!tm_win::is_elevated()).then(|| Arc::new(elevated::Relaunch) as _),
     };
     #[cfg(feature = "measure")]
     if let Some(options) = measure::Options::from_args()? {

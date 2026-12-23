@@ -43,6 +43,7 @@ pub enum Entry {
     Act(Verb),
     /// Shows the priorities instead.
     Priorities,
+    RestartElevated,
 }
 
 /// From the menu of Windows' own task manager, without realtime.
@@ -60,6 +61,7 @@ impl Entry {
             Self::Act(Verb::Prioritise(priority)) => text::priority(priority),
             Self::Act(verb) => text::verb(verb),
             Self::Priorities => text::PRIORITIES,
+            Self::RestartElevated => text::RESTART_ELEVATED,
         }
     }
 }
@@ -107,6 +109,9 @@ impl TaskManager {
         entries.push(Entry::Priorities);
         if subject.path.is_some() {
             entries.push(Entry::Act(Verb::Locate));
+        }
+        if self.elevation.is_some() {
+            entries.push(Entry::RestartElevated);
         }
         let reading = self.read_priority(&subject.target, cx);
         self.menu = Some(Menu {
@@ -164,11 +169,19 @@ impl TaskManager {
         let Some(menu) = &mut self.menu else {
             return;
         };
-        let Entry::Act(verb) = entry else {
-            menu.entries = PRIORITIES.map(|p| Entry::Act(Verb::Prioritise(p))).into();
-            menu.current = None;
-            cx.notify();
-            return;
+        let verb = match entry {
+            Entry::Act(verb) => verb,
+            Entry::Priorities => {
+                menu.entries = PRIORITIES.map(|p| Entry::Act(Verb::Prioritise(p))).into();
+                menu.current = None;
+                cx.notify();
+                return;
+            }
+            Entry::RestartElevated => {
+                self.close_menu(window, cx);
+                self.restart_elevated(cx);
+                return;
+            }
         };
         let mut subject = menu.subject.clone();
         if let (Verb::EndTree, Target::Process(root)) = (verb, &subject.target) {

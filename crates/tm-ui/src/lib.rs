@@ -34,7 +34,7 @@ mod text;
 mod theme;
 
 #[cfg(windows)]
-pub use actions::Locate;
+pub use actions::{Elevation, Locate, MOST_ELEVATED, Verb};
 #[cfg(windows)]
 pub use app::{Services, UiError, run};
 #[cfg(all(windows, feature = "measure"))]

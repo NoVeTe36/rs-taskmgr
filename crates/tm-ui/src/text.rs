@@ -1,6 +1,6 @@
 //! Every word the window shows.
 
-use tm_collector::{ControlError, DetailsError, Priority, SourceError};
+use tm_collector::{ControlError, DetailsError, ElevateError, Priority, SourceError};
 use tm_core::Column;
 
 use crate::actions::{Action, State, Verb};
@@ -93,6 +93,8 @@ pub fn line_label(name: &str, position: usize, count: usize) -> String {
 }
 
 pub const FORCE: &str = "Buộc dừng";
+pub const ELEVATE: &str = "Làm với quyền Administrator";
+pub const RESTART_ELEVATED: &str = "Mở lại với quyền Administrator";
 pub const DISMISS: &str = "Đóng thông báo";
 pub const CANCEL: &str = "Hủy";
 
@@ -153,6 +155,17 @@ pub fn action(action: &Action) -> Option<String> {
         State::StillOpen => format!("{name} chưa thoát, còn {}.", processes(count)),
         State::Done if action.verb == Verb::Close => format!("{name} đã đóng."),
         State::Done => format!("{verb_name} {name}: xong."),
+        State::Elevating => format!("{verb_name} {name}: đang chờ bạn trả lời Windows…"),
+        State::Cancelled => "Đã hủy.".into(),
+        State::NotElevated(error) => match error {
+            ElevateError::Cancelled => "Đã hủy.".into(),
+            ElevateError::Windows { call, code } => {
+                format!("Không xin được quyền Administrator ({call}, mã 0x{code:08X}).")
+            }
+        },
+        State::StillRefused => {
+            format!("{verb_name} {name}: có quyền Administrator vẫn chưa xong với mọi tiến trình.")
+        }
         State::Refused => {
             format!(
                 "Không {} được chính app này hoặc nhân Windows.",

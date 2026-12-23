@@ -13,7 +13,7 @@ use gpui::{
 };
 use tm_collector::{Collector, OpenSource, Pace, ProcessControl, ProcessDetails, SourceError};
 
-use crate::actions::{Action, Locate};
+use crate::actions::{Action, Elevation, Locate};
 use crate::confirm::Question;
 use crate::control::button;
 use crate::details::Answer;
@@ -83,6 +83,8 @@ pub struct Services {
     pub details: Arc<dyn ProcessDetails>,
     pub control: Arc<dyn ProcessControl>,
     pub locate: Locate,
+    /// `None` in a program that has administrator rights already.
+    pub elevation: Option<Arc<dyn Elevation>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -112,6 +114,7 @@ pub(crate) fn start(
         details,
         control,
         locate,
+        elevation,
     } = services;
     let feed = Feed::start(open_source, FIRST_RHYTHM.pace()).map_err(UiError::Collector)?;
 
@@ -134,7 +137,11 @@ pub(crate) fn start(
             ..WindowOptions::default()
         };
         let opening = cx.open_window(options, |window, cx| {
-            let view = cx.new(|cx| TaskManager::new(feed, details, control, locate, window, cx));
+            let view = cx.new(|cx| {
+                let mut view = TaskManager::new(feed, details, control, locate, window, cx);
+                view.elevation = elevation;
+                view
+            });
             opened(&view, window, cx);
             view
         });
@@ -191,6 +198,8 @@ pub(crate) struct TaskManager {
     pub(crate) answer: Option<Answer>,
     pub(crate) control: Arc<dyn ProcessControl>,
     pub(crate) locate: Locate,
+    pub(crate) elevation: Option<Arc<dyn Elevation>>,
+    pub(crate) restarting: Task<()>,
     /// The last thing that the user did to a process.
     pub(crate) action: Option<Action>,
     pub(crate) question: Question,
@@ -237,6 +246,8 @@ impl TaskManager {
             answer: None,
             control,
             locate,
+            elevation: None,
+            restarting: Task::ready(()),
             action: None,
             question: Question::new(cx),
             menu: None,

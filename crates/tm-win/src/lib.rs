@@ -8,6 +8,8 @@ mod control;
 #[cfg(windows)]
 mod details;
 #[cfg(windows)]
+mod elevate;
+#[cfg(windows)]
 mod explorer;
 #[cfg(windows)]
 mod message;
@@ -29,6 +31,8 @@ mod system;
 pub use control::WindowsControl;
 #[cfg(windows)]
 pub use details::WindowsDetails;
+#[cfg(windows)]
+pub use elevate::{is_elevated, parent_id, run_elevated};
 #[cfg(windows)]
 pub use explorer::show_in_folder;
 #[cfg(windows)]

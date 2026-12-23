@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use async_channel::Receiver;
 use gpui::{AnyElement, AsyncWindowContext, Context, Role, Task, Window, div, prelude::*};
-use tm_collector::{Closing, ControlError, Left, Priority, ProcessControl};
+use tm_collector::{Closing, ControlError, ElevateError, Left, Priority, ProcessControl};
 use tm_core::{ProcessKey, Target, targets};
 
 use crate::app::TaskManager;
@@ -42,6 +42,28 @@ pub enum Verb {
     Locate,
 }
 
+/// Gets administrator rights for one thing at a time, because this program never keeps them.
+///
+/// Every method waits for the user's answer to Windows, on a thread of its own.
+pub trait Elevation: Send + Sync {
+    /// Whether the action worked for all of the processes, at most [`MOST_ELEVATED`].
+    ///
+    /// # Errors
+    ///
+    /// [`ElevateError::Cancelled`] if the user said no.
+    fn act(&self, verb: Verb, keys: &[ProcessKey]) -> Result<bool, ElevateError>;
+
+    /// Opens a second window that has administrator rights.
+    ///
+    /// # Errors
+    ///
+    /// [`ElevateError::Cancelled`] if the user said no.
+    fn restart(&self) -> Result<(), ElevateError>;
+}
+
+/// So many processes fit on a command line with room to spare.
+pub const MOST_ELEVATED: usize = 64;
+
 /// Shows a file in Explorer. Runs on a thread of its own.
 pub type Locate = Arc<dyn Fn(&OsStr) -> Result<(), ControlError> + Send + Sync>;
 
@@ -66,8 +88,25 @@ pub enum State {
     NotFound(ControlError),
     /// There is nothing that may be touched: only this program, or the system itself.
     Refused,
+    /// Windows asks the user for administrator rights, and then the action runs with them.
+    Elevating,
+    /// The user did not give those rights.
+    Cancelled,
+    /// Those rights could not be had.
+    NotElevated(ElevateError),
+    /// Even those rights were not enough for all of them.
+    StillRefused,
     /// The thread for it did not start, or stopped halfway.
     Broken,
+}
+
+impl From<ElevateError> for State {
+    fn from(error: ElevateError) -> Self {
+        match error {
+            ElevateError::Cancelled => Self::Cancelled,
+            error => Self::NotElevated(error),
+        }
+    }
 }
 
 pub struct Action {
@@ -84,6 +123,27 @@ pub struct Action {
 }
 
 impl Action {
+    /// The processes for which administrator rights could help, and the action for them.
+    fn to_elevate(&self) -> Option<(Verb, Vec<ProcessKey>)> {
+        let State::Failed(left) = &self.state else {
+            return None;
+        };
+        let needing = left
+            .iter()
+            .filter(|left| left.error == ControlError::NeedsAdministrator);
+        let keys: Vec<_> = needing.map(|left| left.key).collect();
+        let root = self.keys.first();
+        match self.verb {
+            _ if keys.is_empty() || keys.len() > MOST_ELEVATED => None,
+            Verb::EndTree if root.is_some_and(|root| keys.contains(root)) => {
+                Some((Verb::EndTree, root.copied().into_iter().collect()))
+            }
+            // The root has ended, and these are what is left of the tree.
+            Verb::EndTree => Some((Verb::End, keys)),
+            verb => Some((verb, keys)),
+        }
+    }
+
     pub fn name_of(&self, key: ProcessKey) -> String {
         match self.names.get(&key) {
             Some(name) => format!("{name} ({})", key.pid),
@@ -173,6 +233,49 @@ impl TaskManager {
         }
     }
 
+    /// Tries again as an administrator, for what was refused.
+    fn elevate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(action) = &mut self.action
+            && let Some((verb, keys)) = action.to_elevate()
+        {
+            action.verb = verb;
+            action.keys = keys;
+            action.state = State::Elevating;
+            self.follow_state(window, cx);
+        }
+    }
+
+    /// Opens a new window that has administrator rights, and closes this one.
+    pub(crate) fn restart_elevated(&mut self, cx: &mut Context<Self>) {
+        let Some(elevation) = self.elevation.clone() else {
+            return;
+        };
+        let restarted = away(move || elevation.restart());
+        self.restarting = cx.spawn(async move |this, cx| {
+            let state = match restarted.recv().await {
+                Ok(Ok(())) => {
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+                Ok(Err(error)) => State::from(error),
+                Err(_) => State::Broken,
+            };
+            // Fails only when the window is gone.
+            let _ = this.update(cx, |this, cx| {
+                this.action = Some(Action {
+                    verb: Verb::End,
+                    name: text::TITLE.into(),
+                    keys: Vec::new(),
+                    state,
+                    path: None,
+                    names: HashMap::new(),
+                    _waiting: Task::ready(()),
+                });
+                cx.notify();
+            });
+        });
+    }
+
     /// Does what a new state of the action needs.
     fn follow_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
@@ -208,7 +311,28 @@ impl TaskManager {
                     let _ = this.update_in(cx, |this, window, cx| this.finish(after, window, cx));
                 });
             }
-            State::Done => {
+            State::Elevating => {
+                let Some(elevation) = self.elevation.clone() else {
+                    return;
+                };
+                let (verb, keys, all) = (action.verb, action.keys.clone(), action.keys.clone());
+                let control = self.control.clone();
+                let work = away(move || elevation.act(verb, &all));
+                action._waiting = cx.spawn_in(window, async move |this, cx| {
+                    let after = match work.recv().await {
+                        Ok(Ok(true)) if verb == Verb::Close => {
+                            watch_closing(control, keys, cx).await
+                        }
+                        Ok(Ok(true)) => After::Is(State::Done),
+                        Ok(Ok(false)) => After::Is(State::StillRefused),
+                        Ok(Err(error)) => After::Is(error.into()),
+                        Err(_) => After::Is(State::Broken),
+                    };
+                    // Fails only when the window is gone.
+                    let _ = this.update_in(cx, |this, window, cx| this.finish(after, window, cx));
+                });
+            }
+            State::Done | State::Cancelled => {
                 action._waiting = cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(GOOD_NEWS).await;
                     // Fails only when the window is gone.
@@ -221,6 +345,8 @@ impl TaskManager {
             State::StillOpen
             | State::Failed(_)
             | State::NotFound(_)
+            | State::NotElevated(_)
+            | State::StillRefused
             | State::Refused
             | State::Broken => {}
         }
@@ -249,7 +375,10 @@ impl TaskManager {
     pub(crate) fn render_action(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let action = self.action.as_ref()?;
         let message = text::action(action)?;
-        let is_problem = !matches!(action.state, State::Running | State::Done);
+        let is_problem = !matches!(
+            action.state,
+            State::Running | State::Elevating | State::Done | State::Cancelled
+        );
         let force = (action.state == State::StillOpen).then(|| {
             button("force", text::FORCE, theme)
                 .debug_selector(|| "force".into())
@@ -258,6 +387,16 @@ impl TaskManager {
                 .border_color(theme.border)
                 .on_click(cx.listener(|this, _, window, cx| this.force(window, cx)))
                 .child(text::FORCE)
+        });
+        let can_elevate = self.elevation.is_some() && action.to_elevate().is_some();
+        let elevate = can_elevate.then(|| {
+            button("elevate", text::ELEVATE, theme)
+                .debug_selector(|| "elevate".into())
+                .flex_none()
+                .px_3()
+                .border_color(theme.border)
+                .on_click(cx.listener(|this, _, window, cx| this.elevate(window, cx)))
+                .child(format!("🛡 {}", text::ELEVATE))
         });
         let strip = div()
             .id("action")
@@ -279,6 +418,7 @@ impl TaskManager {
             .border_color(theme.border)
             .child(div().flex_1().min_w_0().child(message))
             .children(force)
+            .children(elevate)
             .when(is_problem, |strip| {
                 strip.child(
                     button("dismiss", text::DISMISS, theme)

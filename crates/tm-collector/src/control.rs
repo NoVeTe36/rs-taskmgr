@@ -39,6 +39,16 @@ pub enum ControlError {
     Windows { call: &'static str, code: i32 },
 }
 
+/// Why the program could not get administrator rights.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ElevateError {
+    /// The user said no. Nothing has changed.
+    #[error("the user did not give administrator rights")]
+    Cancelled,
+    #[error("{call} failed with code 0x{code:08X}")]
+    Windows { call: &'static str, code: i32 },
+}
+
 /// A process that is still there after it was told to end.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Left {

@@ -6,14 +6,15 @@ use std::thread;
 
 use gpui::{Entity, Modifiers, MouseButton, ScrollStrategy, TestAppContext, VisualTestContext};
 use tm_collector::{
-    Closing, ControlError, Details, DetailsError, Left, Priority, SourceError, SystemSource,
+    Closing, ControlError, Details, DetailsError, ElevateError, Left, Priority, SourceError,
+    SystemSource,
 };
 use tm_core::{
     Column, DiskRate, Memory, NetworkRate, ProcessKey, RawProcess, RawSample, Snapshot, SystemRow,
 };
 
 use super::*;
-use crate::actions::State;
+use crate::actions::{State, Verb};
 use crate::table::{Item, Layout};
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -1167,4 +1168,89 @@ fn process_that_ended_meanwhile_is_no_problem(cx: &mut TestAppContext) {
     test.cx.simulate_keystrokes("shift-delete");
     answer(&mut test, "enter");
     test.wait_until(|view| state(view) == Some(&State::Done));
+}
+
+/// Stands for Windows' question and the elevated run.
+struct FakeElevation {
+    answer: Result<bool, ElevateError>,
+    asked: Mutex<Vec<(Verb, Vec<u32>)>>,
+}
+
+impl Elevation for FakeElevation {
+    fn act(&self, verb: Verb, keys: &[ProcessKey]) -> Result<bool, ElevateError> {
+        let pids = keys.iter().map(|key| key.pid).collect();
+        self.asked.lock().unwrap().push((verb, pids));
+        self.answer.clone()
+    }
+
+    fn restart(&self) -> Result<(), ElevateError> {
+        self.answer.clone().map(drop)
+    }
+}
+
+/// Ends an app of which Windows protects one process, then presses the button with the shield.
+fn elevate(test: &mut Test, answers: Result<bool, ElevateError>) -> Arc<FakeElevation> {
+    let elevation = Arc::new(FakeElevation {
+        answer: answers,
+        asked: Mutex::default(),
+    });
+    let given = elevation.clone();
+    test.view
+        .update(test.cx, |view, _| view.elevation = Some(given));
+    apps(test);
+    let refusals = [
+        (2, ControlError::NeedsAdministrator),
+        (3, ControlError::Critical),
+    ];
+    test.control.refusals.lock().unwrap().extend(refusals);
+    test.click("row-0");
+    test.cx.simulate_keystrokes("shift-delete");
+    answer(test, "enter");
+    test.wait_until(|view| matches!(state(view), Some(State::Failed(_))));
+    assert!(
+        elevation.asked.lock().unwrap().is_empty(),
+        "only on request"
+    );
+    test.click("elevate");
+    elevation
+}
+
+#[gpui::test]
+fn shield_acts_only_on_what_needs_it(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    let elevation = elevate(&mut test, Ok(true));
+    test.wait_until(|view| state(view) == Some(&State::Done));
+    assert_eq!(*elevation.asked.lock().unwrap(), [(Verb::End, vec![2])]);
+}
+
+#[gpui::test]
+fn saying_no_to_windows_changes_nothing(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    elevate(&mut test, Err(ElevateError::Cancelled));
+    test.wait_until(|view| state(view) == Some(&State::Cancelled));
+    let calls = test.control.calls().len();
+    pass(&mut test, Duration::from_secs(4));
+    assert!(test.cx.debug_bounds("action").is_none());
+    assert_eq!(test.control.calls().len(), calls);
+}
+
+#[gpui::test]
+fn says_when_even_an_administrator_cannot(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    elevate(&mut test, Ok(false));
+    test.wait_until(|view| state(view) == Some(&State::StillRefused));
+    assert!(test.cx.debug_bounds("elevate").is_none());
+}
+
+#[gpui::test]
+fn no_shield_without_a_use(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    let refusal = (1, ControlError::NeedsAdministrator);
+    test.control.refusals.lock().unwrap().extend([refusal]);
+    test.click("row-0");
+    test.cx.simulate_keystrokes("shift-delete");
+    answer(&mut test, "enter");
+    test.wait_until(|view| matches!(state(view), Some(State::Failed(_))));
+    // As in a program that already has the rights.
+    assert!(test.cx.debug_bounds("elevate").is_none());
 }
