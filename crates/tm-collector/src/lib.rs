@@ -9,5 +9,5 @@ mod control;
 mod source;
 
 pub use collector::{Collector, Pace, WARM_UP};
-pub use control::{Closing, ControlError, Priority, ProcessControl};
+pub use control::{Closing, ControlError, Left, Priority, ProcessControl};
 pub use source::{Details, DetailsError, OpenSource, ProcessDetails, SourceError, SystemSource};

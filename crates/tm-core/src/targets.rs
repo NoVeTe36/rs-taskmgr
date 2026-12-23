@@ -7,8 +7,13 @@ use std::sync::Arc;
 use crate::sample::ProcessKey;
 use crate::snapshot::ProcessRow;
 
-/// The idle process and the kernel. Nothing can be done to them.
 const SYSTEM_PIDS: [u32; 2] = [0, 4];
+
+/// Whether this is the idle process or the kernel, to which nothing can be done.
+#[must_use]
+pub fn is_system(key: ProcessKey) -> bool {
+    SYSTEM_PIDS.contains(&key.pid)
+}
 
 /// What the user has pointed at.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,22 +47,27 @@ pub fn targets(rows: &[ProcessRow], target: &Target, own_pid: u32) -> Vec<Proces
             keys.sort_unstable_by_key(|key| (key.created, key.pid));
             keys
         }
-        Target::Tree(root) => family(rows, *root),
+        Target::Tree(root) if rows.iter().any(|row| row.key == *root) => {
+            let parents = rows.iter().filter_map(|row| Some((row.key, row.parent?)));
+            family(&parents.collect(), *root)
+        }
+        Target::Tree(_) => Vec::new(),
     };
-    keys.retain(|key| key.pid != own_pid && !SYSTEM_PIDS.contains(&key.pid));
+    keys.retain(|key| key.pid != own_pid && !is_system(*key));
     keys
 }
 
-fn family(rows: &[ProcessRow], root: ProcessKey) -> Vec<ProcessKey> {
+/// `root` and all that it started, directly or not, parents before their children.
+///
+/// `parents` is what [`find_parents`](crate::find_parents) gives.
+#[must_use]
+pub fn family(parents: &HashMap<ProcessKey, ProcessKey>, root: ProcessKey) -> Vec<ProcessKey> {
     let mut children: HashMap<ProcessKey, Vec<ProcessKey>> = HashMap::new();
-    for row in rows {
-        if let Some(parent) = row.parent {
-            children.entry(parent).or_default().push(row.key);
-        }
+    for (&child, &parent) in parents {
+        children.entry(parent).or_default().push(child);
     }
     let mut keys = Vec::new();
-    let mut waiting = VecDeque::new();
-    waiting.extend(rows.iter().map(|row| row.key).find(|key| *key == root));
+    let mut waiting = VecDeque::from([root]);
     while let Some(key) = waiting.pop_front() {
         keys.push(key);
         waiting.extend(children.remove(&key).unwrap_or_default());

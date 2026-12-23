@@ -8,9 +8,9 @@ mod running;
 use std::time::{Duration, Instant};
 
 use running::{READY, ROLE, Running};
-use tm_collector::{Closing, ControlError, Priority, ProcessControl};
-use tm_core::ProcessKey;
-use tm_win::WindowsControl;
+use tm_collector::{Closing, ControlError, Left, Priority, ProcessControl, SystemSource};
+use tm_core::{ProcessKey, RawSample};
+use tm_win::{WindowsControl, WindowsSource};
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::Threading::GetProcessTimes;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -37,7 +37,22 @@ fn child() {
                 std::hint::spin_loop();
             }
         }
-        "window" => show_window(ready),
+        "parent" => {
+            ready();
+            // Keeps starting children, each of which ends by itself if the test forgets it.
+            let mut children = Vec::new();
+            loop {
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+                child.args(["child", "--exact"]).env(ROLE, "short");
+                children.push(child.stdout(std::process::Stdio::null()).spawn().unwrap());
+            }
+        }
+        "short" => std::thread::sleep(Duration::from_secs(20)),
+        "window" => {
+            show_window(ready);
+            // Nobody reads the output any more, so the test harness could not end well.
+            std::process::exit(0);
+        }
         _ => panic!("unknown role {role}"),
     }
 }
@@ -103,6 +118,42 @@ fn terminate_ends_the_child() {
     assert_eq!(WindowsControl.close(key), Err(ControlError::Gone));
 }
 
+/// The processes that `parent` started and that are still running.
+fn children(parent: ProcessKey) -> Vec<ProcessKey> {
+    let mut sample = RawSample::default();
+    WindowsSource::new().unwrap().sample(&mut sample).unwrap();
+    let children = sample
+        .processes
+        .iter()
+        .filter(|process| process.parent_pid == parent.pid && process.key.created > parent.created)
+        .map(|process| process.key);
+    children
+        .filter(|&key| WindowsControl.is_running(key))
+        .collect()
+}
+
+#[test]
+fn tree_is_scanned_again() {
+    let mut parent = Running::start("parent");
+    let key = parent.key();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while children(key).len() < 3 {
+        assert!(Instant::now() < deadline, "no children");
+    }
+    assert_eq!(WindowsControl.terminate_tree(key, &[]), []);
+    assert!(parent.0.try_wait().unwrap().is_some());
+    assert_eq!(children(key), []);
+}
+
+#[test]
+fn tree_leaves_out_the_spared() {
+    let mut parent = Running::start("parent");
+    let key = parent.key();
+    assert_eq!(WindowsControl.terminate_tree(key, &[key.pid]), []);
+    assert!(parent.0.try_wait().unwrap().is_none());
+    assert_eq!(WindowsControl.terminate_tree(key, &[]), []);
+}
+
 #[test]
 fn wrong_creation_time_touches_nothing() {
     let mut window = Running::start("window");
@@ -113,6 +164,12 @@ fn wrong_creation_time_touches_nothing() {
     let gone = ControlError::Gone;
     assert_eq!(WindowsControl.close(key), Err(gone.clone()));
     assert_eq!(WindowsControl.terminate(key), Err(gone.clone()));
+    let left = Left {
+        key,
+        error: gone.clone(),
+    };
+    assert_eq!(WindowsControl.terminate_tree(key, &[]), [left]);
+    assert!(!WindowsControl.is_running(key));
     assert_eq!(WindowsControl.suspend(key), Err(gone.clone()));
     assert_eq!(WindowsControl.resume(key), Err(gone.clone()));
     assert_eq!(WindowsControl.priority(key), Err(gone.clone()));
@@ -128,11 +185,13 @@ fn wrong_creation_time_touches_nothing() {
 #[test]
 fn close_asks_the_window() {
     let mut window = Running::start("window");
+    let mut other = Running::start("window");
     let result = WindowsControl.close(window.key());
     assert_eq!(result, Ok(Closing::Asked));
     assert!(has_ended(&mut window), "closing its window ends the child");
     // Not the code that `terminate` gives.
     assert_eq!(window.0.wait().unwrap().code(), Some(0));
+    assert!(other.0.try_wait().unwrap().is_none(), "another window");
 }
 
 #[test]

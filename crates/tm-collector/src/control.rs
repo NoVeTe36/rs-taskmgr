@@ -39,6 +39,13 @@ pub enum ControlError {
     Windows { call: &'static str, code: i32 },
 }
 
+/// A process that is still there after it was told to end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Left {
+    pub key: ProcessKey,
+    pub error: ControlError,
+}
+
 /// Acts on one process. Can be slow, so do not call it on the UI thread.
 ///
 /// Every method fails with [`ControlError::Gone`], and touches nothing, when another process has
@@ -58,6 +65,15 @@ pub trait ProcessControl: Send + Sync {
     /// [`ControlError::Critical`] for a process that Windows needs, and
     /// [`ControlError::StillRunning`] if the process is not gone after a short wait.
     fn terminate(&self, key: ProcessKey) -> Result<(), ControlError>;
+
+    /// Ends the process and all that it started, directly or not, also what they start meanwhile.
+    ///
+    /// Leaves out the processes with an id in `spared`. Returns what is left and why. Touches
+    /// nothing if Windows needs any of them.
+    fn terminate_tree(&self, root: ProcessKey, spared: &[u32]) -> Vec<Left>;
+
+    /// Whether the process has not ended yet. Also `true` if Windows does not say.
+    fn is_running(&self, key: ProcessKey) -> bool;
 
     /// Whether this version of Windows can suspend a process.
     fn can_suspend(&self) -> bool;

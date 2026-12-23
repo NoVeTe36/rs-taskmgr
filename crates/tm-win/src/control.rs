@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::ffi::c_void;
 
-use tm_collector::{Closing, ControlError, Priority, ProcessControl};
-use tm_core::ProcessKey;
+use tm_collector::{Closing, ControlError, Left, Priority, ProcessControl, SourceError};
+use tm_core::{ProcessKey, RawProcess, family, find_parents, is_system};
 use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, NTSTATUS, STATUS_ACCESS_DENIED,
     STATUS_PROCESS_IS_TERMINATING, WAIT_OBJECT_0, WPARAM,
@@ -21,11 +22,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PCSTR, s, w};
 
 use crate::process::{OpenError, Process, is_elevated};
+use crate::processes::ProcessReader;
 
 /// What a process ended by [`WindowsControl`] returns, the same as with Task Manager.
 const EXIT_CODE: u32 = 1;
 /// How long to wait for a process to be gone after Windows agreed to end it.
 const END_WAIT_MS: u32 = 2000;
+/// How often to look for processes that a tree has started meanwhile.
+const TREE_ROUNDS: usize = 3;
 
 /// Ends, suspends and prioritises processes, with only the rights that each needs.
 #[derive(Clone, Copy, Debug, Default)]
@@ -54,14 +58,29 @@ impl ProcessControl for WindowsControl {
     fn terminate(&self, key: ProcessKey) -> Result<(), ControlError> {
         let process = open(key, PROCESS_TERMINATE)?;
         refuse_critical(&process)?;
-        // SAFETY: the handle is open with the right to end the process.
-        let result = unsafe { TerminateProcess(process.handle(), EXIT_CODE) };
-        // Fails if the process is already on its way out, which is just as good.
-        if has_ended(&process, END_WAIT_MS) {
-            return Ok(());
+        terminate(&process)
+    }
+
+    fn terminate_tree(&self, root: ProcessKey, spared: &[u32]) -> Vec<Left> {
+        let mut tree = Tree::new(root);
+        for _ in 0..TREE_ROUNDS {
+            match tree.end_newcomers(spared) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) => {
+                    tree.left.push(Left { key: root, error });
+                    break;
+                }
+            }
         }
-        result.map_err(failed("TerminateProcess"))?;
-        Err(ControlError::StillRunning)
+        tree.left
+    }
+
+    fn is_running(&self, key: ProcessKey) -> bool {
+        !matches!(
+            open(key, PROCESS_ACCESS_RIGHTS::default()),
+            Err(ControlError::Gone)
+        )
     }
 
     fn can_suspend(&self) -> bool {
@@ -152,6 +171,96 @@ fn refuse_critical(process: &Process) -> Result<(), ControlError> {
         Err(ControlError::Critical)
     } else {
         Ok(())
+    }
+}
+
+fn terminate(process: &Process) -> Result<(), ControlError> {
+    // SAFETY: the handle is open with the right to end the process.
+    let result = unsafe { TerminateProcess(process.handle(), EXIT_CODE) };
+    // Fails if the process is already on its way out, which is just as good.
+    if has_ended(process, END_WAIT_MS) {
+        return Ok(());
+    }
+    result.map_err(failed("TerminateProcess"))?;
+    Err(ControlError::StillRunning)
+}
+
+/// A process with all that it started, while it is being ended.
+struct Tree {
+    root: ProcessKey,
+    /// Every member so far. Stays when the process has ended, to find the children it leaves.
+    members: HashMap<ProcessKey, RawProcess>,
+    /// Keeps the ids of the members from going to other processes, whose children would then look
+    /// like members.
+    held: Vec<Process>,
+    reader: ProcessReader,
+    left: Vec<Left>,
+}
+
+impl Tree {
+    fn new(root: ProcessKey) -> Self {
+        Self {
+            root,
+            members: HashMap::new(),
+            held: Vec::new(),
+            reader: ProcessReader::default(),
+            left: Vec::new(),
+        }
+    }
+
+    /// Ends the members that were not known yet, and returns how many there were.
+    ///
+    /// Fails before it ends any if Windows needs one of them.
+    fn end_newcomers(&mut self, spared: &[u32]) -> Result<usize, ControlError> {
+        let mut running = Vec::new();
+        self.reader
+            .read(&mut running)
+            .map_err(|error| match error {
+                SourceError::Windows { call, code } => ControlError::Windows { call, code },
+                _ => ControlError::Windows {
+                    call: "NtQuerySystemInformation",
+                    code: 0,
+                },
+            })?;
+        let mut all: HashMap<_, _> = running.into_iter().map(|p| (p.key, p)).collect();
+        all.extend(self.members.iter().map(|(key, p)| (*key, p.clone())));
+        if !all.contains_key(&self.root) {
+            return Err(ControlError::Gone);
+        }
+        let parents = find_parents(&all.values().cloned().collect::<Vec<_>>());
+        let mut newcomers = Vec::new();
+        for key in family(&parents, self.root) {
+            if self.members.contains_key(&key) {
+                continue;
+            }
+            if let Some(process) = all.remove(&key) {
+                self.members.insert(key, process);
+            }
+            if spared.contains(&key.pid) || is_system(key) {
+                continue;
+            }
+            let process = open(key, PROCESS_TERMINATE).and_then(|process| {
+                refuse_critical(&process)?;
+                Ok(process)
+            });
+            match process {
+                Err(error @ ControlError::Critical) => return Err(error),
+                process => newcomers.push((key, process)),
+            }
+        }
+        let count = newcomers.len();
+        for (key, process) in newcomers {
+            let result = process.and_then(|process| {
+                let result = terminate(&process);
+                self.held.push(process);
+                result
+            });
+            match result {
+                Ok(()) | Err(ControlError::Gone) => {}
+                Err(error) => self.left.push(Left { key, error }),
+            }
+        }
+        Ok(count)
     }
 }
 
