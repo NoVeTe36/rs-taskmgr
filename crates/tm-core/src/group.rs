@@ -1,7 +1,7 @@
 //! One line per app instead of one per process.
 
 use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::sync::Arc;
 
 use crate::snapshot::ProcessRow;
@@ -10,6 +10,8 @@ use crate::view::{Column, Filter, Sort, Value, sort_entries, sort_rows};
 /// The processes that run the same file, with their totals.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppGroup {
+    /// [`Folded::app`](crate::Folded::app) of every member. No other group has it.
+    pub app: Arc<OsStr>,
     pub name: Arc<OsStr>,
     /// Positions in the rows given to [`group_by_app`], sorted like the groups. Never empty.
     pub members: Vec<usize>,
@@ -25,11 +27,12 @@ pub struct AppGroup {
 #[must_use]
 pub fn group_by_app(rows: &[ProcessRow], filter: &str, sort: Sort) -> Vec<AppGroup> {
     let filter = Filter::new(filter);
-    let mut by_app: HashMap<OsString, Vec<usize>> = HashMap::new();
+    let mut by_app: HashMap<&OsStr, Vec<usize>> = HashMap::new();
     for index in sort_rows(rows, 0..rows.len(), sort) {
-        let row = &rows[index];
-        let app = lowercase(row.image_path.as_ref().unwrap_or(&row.name));
-        by_app.entry(app).or_default().push(index);
+        by_app
+            .entry(&rows[index].folded.app)
+            .or_default()
+            .push(index);
     }
 
     let mut entries = Vec::with_capacity(by_app.len());
@@ -44,6 +47,7 @@ pub fn group_by_app(rows: &[ProcessRow], filter: &str, sort: Sort) -> Vec<AppGro
             continue;
         };
         let group = AppGroup {
+            app: oldest.folded.app.clone(),
             name: oldest.name.clone(),
             cpu_percent: in_group()
                 .filter_map(|row| row.cpu_percent)
@@ -56,7 +60,7 @@ pub fn group_by_app(rows: &[ProcessRow], filter: &str, sort: Sort) -> Vec<AppGro
             members,
         };
         let value = match sort.column {
-            Column::Name => Some(Value::text(&group.name)),
+            Column::Name => Some(Value::Text(&oldest.folded.name)),
             Column::Pid => Some(Value::Number(oldest.key.pid.into())),
             Column::Cpu => group.cpu_percent.map(Value::percent),
             Column::WorkingSet => Some(Value::Number(group.working_set)),
@@ -72,19 +76,12 @@ pub fn group_by_app(rows: &[ProcessRow], filter: &str, sort: Sort) -> Vec<AppGro
         .collect()
 }
 
-/// Text that is not valid Unicode stays as it is, so that two different paths never become one.
-fn lowercase(text: &OsStr) -> OsString {
-    match text.to_str() {
-        Some(text) => text.to_lowercase().into(),
-        None => text.to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
 
     use super::*;
+    use crate::folded::Folded;
     use crate::sample::ProcessKey;
     use crate::view::Column;
 
@@ -99,6 +96,7 @@ mod tests {
             parent: None,
             name: OsStr::new(name).into(),
             image_path: path.map(|path| OsStr::new(path).into()),
+            folded: Folded::new(OsStr::new(name), path.map(OsStr::new)).into(),
             cpu_percent: None,
             working_set: 10,
             private_bytes: 1,
@@ -123,6 +121,17 @@ mod tests {
         assert_eq!(groups[0].io_per_sec, Some(7));
         assert_eq!((groups[0].working_set, groups[0].private_bytes), (20, 2));
         assert_eq!(groups[1].cpu_percent, None);
+    }
+
+    #[test]
+    fn group_carries_its_app() {
+        let rows = [
+            row(1, "x.exe", Some(r"C:\A\x.exe")),
+            row(2, "X.EXE", Some(r"c:\a\X.EXE")),
+        ];
+        let groups = group_by_app(&rows, "", BY_NAME);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(&*groups[0].app, r"c:\a\x.exe");
     }
 
     #[test]

@@ -131,7 +131,7 @@ fn or_dash(text: Option<String>) -> String {
 mod tests {
     use std::ffi::OsStr;
 
-    use tm_core::{DiskRate, Memory, NetworkRate, ProcessKey, ProcessRow, SystemRow};
+    use tm_core::{DiskRate, Folded, Memory, NetworkRate, ProcessKey, ProcessRow, SystemRow};
 
     use super::*;
 
@@ -141,6 +141,7 @@ mod tests {
             parent: None,
             name: OsStr::new(name).into(),
             image_path: None,
+            folded: Folded::new(OsStr::new(name), None).into(),
             cpu_percent: cpu,
             working_set: 3 << 20,
             private_bytes: 1 << 20,

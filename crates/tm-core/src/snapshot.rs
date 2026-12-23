@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::folded::Folded;
 use crate::sample::{Memory, ProcessKey};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -12,7 +13,8 @@ pub struct ProcessRow {
     pub parent: Option<ProcessKey>,
     pub name: Arc<OsStr>,
     pub image_path: Option<Arc<OsStr>>,
-    /// 100 is every core busy.
+    pub folded: Arc<Folded>,
+    /// 100 is every core busy. Always `None` for the idle process: its time is not load.
     pub cpu_percent: Option<f32>,
     pub working_set: u64,
     pub private_bytes: u64,
