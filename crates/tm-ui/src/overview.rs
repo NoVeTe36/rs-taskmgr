@@ -116,7 +116,7 @@ pub fn render(
         .flex_none()
         .flex_wrap()
         .items_center()
-        .gap_x_6()
+        .gap_x_5()
         .px_3()
         .py_2()
         .bg(theme.panel)

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 
 use tm_collector::{Closing, ControlError, Left, Priority, ProcessControl, SourceError};
@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PCSTR, s, w};
 
 use crate::process::{OpenError, Process, is_elevated};
-use crate::processes::ProcessReader;
+use crate::processes::{ProcessReader, is_suspended};
 
 /// What a process ended by [`WindowsControl`] returns, the same as with Task Manager.
 const EXIT_CODE: u32 = 1;
@@ -30,16 +30,48 @@ const EXIT_CODE: u32 = 1;
 const END_WAIT_MS: u32 = 2000;
 /// How often to look for processes that a tree has started meanwhile.
 const TREE_ROUNDS: usize = 3;
+/// Windows counts how often a process was suspended, and does not count further than this.
+const MOST_SUSPENDS: usize = 127;
 
 /// Ends, suspends and prioritises processes, with only the rights that each needs.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct WindowsControl;
+#[derive(Clone, Copy, Debug)]
+pub struct WindowsControl {
+    /// Fails for a process that Windows needs. The tests, which must not touch such a process,
+    /// have one of their own.
+    refuse_critical: fn(&Process) -> Result<(), ControlError>,
+}
+
+impl Default for WindowsControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WindowsControl {
+    #[must_use]
+    pub fn new() -> Self {
+        Self { refuse_critical }
+    }
+
+    /// Opens a process that Windows can do without.
+    ///
+    /// Asks for `rights` only then: Windows refuses them for its own processes, and that would
+    /// hide the real reason.
+    fn open_uncritical(
+        &self,
+        key: ProcessKey,
+        rights: PROCESS_ACCESS_RIGHTS,
+    ) -> Result<Process, ControlError> {
+        let process = open(key, PROCESS_ACCESS_RIGHTS::default())?;
+        (self.refuse_critical)(&process)?;
+        open(key, rights)
+    }
+}
 
 impl ProcessControl for WindowsControl {
     fn close(&self, key: ProcessKey) -> Result<Closing, ControlError> {
         // Open until the end, so that the id cannot go to another process in between.
-        let process = open(key, PROCESS_ACCESS_RIGHTS::default())?;
-        refuse_critical(&process)?;
+        let _process = self.open_uncritical(key, PROCESS_ACCESS_RIGHTS::default())?;
         let windows = main_windows(key.pid)?;
         let mut result = Ok(());
         for &window in &windows {
@@ -56,22 +88,13 @@ impl ProcessControl for WindowsControl {
     }
 
     fn terminate(&self, key: ProcessKey) -> Result<(), ControlError> {
-        let process = open(key, PROCESS_TERMINATE)?;
-        refuse_critical(&process)?;
-        terminate(&process)
+        terminate(&self.open_uncritical(key, PROCESS_TERMINATE)?)
     }
 
     fn terminate_tree(&self, root: ProcessKey, spared: &[u32]) -> Vec<Left> {
-        let mut tree = Tree::new(root);
-        for _ in 0..TREE_ROUNDS {
-            match tree.end_newcomers(spared) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(error) => {
-                    tree.left.push(Left { key: root, error });
-                    break;
-                }
-            }
+        let mut tree = Tree::new(*self, root, spared);
+        if let Err(error) = tree.end() {
+            tree.left.push(Left { key: root, error });
         }
         tree.left
     }
@@ -88,14 +111,22 @@ impl ProcessControl for WindowsControl {
     }
 
     fn suspend(&self, key: ProcessKey) -> Result<(), ControlError> {
-        let process = open(key, PROCESS_SUSPEND_RESUME)?;
-        refuse_critical(&process)?;
+        let process = self.open_uncritical(key, PROCESS_SUSPEND_RESUME)?;
         call_ntdll(SUSPEND, "NtSuspendProcess", &process)
     }
 
     fn resume(&self, key: ProcessKey) -> Result<(), ControlError> {
         let process = open(key, PROCESS_SUSPEND_RESUME)?;
-        call_ntdll(RESUME, "NtResumeProcess", &process)
+        for _ in 0..MOST_SUSPENDS {
+            call_ntdll(RESUME, "NtResumeProcess", &process)?;
+            if !is_suspended(key).map_err(unreadable)? {
+                return Ok(());
+            }
+        }
+        Err(ControlError::Windows {
+            call: "NtResumeProcess",
+            code: 0,
+        })
     }
 
     fn priority(&self, key: ProcessKey) -> Result<Option<Priority>, ControlError> {
@@ -156,6 +187,16 @@ fn denied() -> ControlError {
     }
 }
 
+fn unreadable(error: SourceError) -> ControlError {
+    match error {
+        SourceError::Windows { call, code } => ControlError::Windows { call, code },
+        _ => ControlError::Windows {
+            call: "NtQuerySystemInformation",
+            code: 0,
+        },
+    }
+}
+
 fn has_ended(process: &Process, wait_ms: u32) -> bool {
     // SAFETY: the handle is open, with the right to wait for it.
     unsafe { WaitForSingleObject(process.handle(), wait_ms) == WAIT_OBJECT_0 }
@@ -186,81 +227,103 @@ fn terminate(process: &Process) -> Result<(), ControlError> {
 }
 
 /// A process with all that it started, while it is being ended.
-struct Tree {
+struct Tree<'a> {
+    control: WindowsControl,
     root: ProcessKey,
-    /// Every member so far. Stays when the process has ended, to find the children it leaves.
-    members: HashMap<ProcessKey, RawProcess>,
-    /// Keeps the ids of the members from going to other processes, whose children would then look
-    /// like members.
-    held: Vec<Process>,
+    spared: &'a [u32],
+    seen: HashSet<ProcessKey>,
+    /// The members that were ended, to find the children they leave. An open process keeps its id,
+    /// which could otherwise go to another one, whose children would then look like members.
+    held: HashMap<ProcessKey, (RawProcess, Process)>,
     reader: ProcessReader,
     left: Vec<Left>,
 }
 
-impl Tree {
-    fn new(root: ProcessKey) -> Self {
+type Newcomer = (RawProcess, Result<Process, ControlError>);
+
+impl<'a> Tree<'a> {
+    fn new(control: WindowsControl, root: ProcessKey, spared: &'a [u32]) -> Self {
         Self {
+            control,
             root,
-            members: HashMap::new(),
-            held: Vec::new(),
+            spared,
+            seen: HashSet::new(),
+            held: HashMap::new(),
             reader: ProcessReader::default(),
             left: Vec::new(),
         }
     }
 
-    /// Ends the members that were not known yet, and returns how many there were.
-    ///
-    /// Fails before it ends any if Windows needs one of them.
-    fn end_newcomers(&mut self, spared: &[u32]) -> Result<usize, ControlError> {
+    /// Fails before it touches anything if Windows needs one of the members, or does not say.
+    fn end(&mut self) -> Result<(), ControlError> {
+        let mut newcomers = self.newcomers()?;
+        for (member, process) in &newcomers {
+            match process {
+                Ok(_) | Err(ControlError::Gone) => {}
+                // It cannot be ended, but Windows does not need it.
+                Err(_) if member.key != self.root && self.is_uncritical(member.key) => {}
+                Err(error) => return Err(error.clone()),
+            }
+        }
+        for _ in 0..TREE_ROUNDS {
+            for (member, process) in newcomers {
+                self.end_member(member, process);
+            }
+            newcomers = self.newcomers()?;
+            if newcomers.is_empty() {
+                return Ok(());
+            }
+        }
+        self.left
+            .extend(newcomers.into_iter().map(|(member, _)| Left {
+                key: member.key,
+                error: ControlError::StillRunning,
+            }));
+        Ok(())
+    }
+
+    fn is_uncritical(&self, key: ProcessKey) -> bool {
+        let process = self
+            .control
+            .open_uncritical(key, PROCESS_ACCESS_RIGHTS::default());
+        matches!(process, Ok(_) | Err(ControlError::Gone))
+    }
+
+    fn end_member(&mut self, member: RawProcess, process: Result<Process, ControlError>) {
+        let key = member.key;
+        let result = process.and_then(|process| {
+            let result = terminate(&process);
+            self.held.insert(key, (member, process));
+            result
+        });
+        match result {
+            Ok(()) | Err(ControlError::Gone) => {}
+            Err(error) => self.left.push(Left { key, error }),
+        }
+    }
+
+    /// The members that were not seen yet, parents first, open to be ended.
+    fn newcomers(&mut self) -> Result<Vec<Newcomer>, ControlError> {
         let mut running = Vec::new();
-        self.reader
-            .read(&mut running)
-            .map_err(|error| match error {
-                SourceError::Windows { call, code } => ControlError::Windows { call, code },
-                _ => ControlError::Windows {
-                    call: "NtQuerySystemInformation",
-                    code: 0,
-                },
-            })?;
+        self.reader.read(&mut running).map_err(unreadable)?;
         let mut all: HashMap<_, _> = running.into_iter().map(|p| (p.key, p)).collect();
-        all.extend(self.members.iter().map(|(key, p)| (*key, p.clone())));
-        if !all.contains_key(&self.root) {
+        let held = self.held.iter();
+        all.extend(held.map(|(&key, (member, _))| (key, member.clone())));
+        if self.seen.is_empty() && !all.contains_key(&self.root) {
             return Err(ControlError::Gone);
         }
         let parents = find_parents(&all.values().cloned().collect::<Vec<_>>());
         let mut newcomers = Vec::new();
         for key in family(&parents, self.root) {
-            if self.members.contains_key(&key) {
+            if !self.seen.insert(key) || self.spared.contains(&key.pid) || is_system(key) {
                 continue;
             }
-            if let Some(process) = all.remove(&key) {
-                self.members.insert(key, process);
-            }
-            if spared.contains(&key.pid) || is_system(key) {
-                continue;
-            }
-            let process = open(key, PROCESS_TERMINATE).and_then(|process| {
-                refuse_critical(&process)?;
-                Ok(process)
-            });
-            match process {
-                Err(error @ ControlError::Critical) => return Err(error),
-                process => newcomers.push((key, process)),
+            if let Some(member) = all.remove(&key) {
+                let process = self.control.open_uncritical(key, PROCESS_TERMINATE);
+                newcomers.push((member, process));
             }
         }
-        let count = newcomers.len();
-        for (key, process) in newcomers {
-            let result = process.and_then(|process| {
-                let result = terminate(&process);
-                self.held.push(process);
-                result
-            });
-            match result {
-                Ok(()) | Err(ControlError::Gone) => {}
-                Err(error) => self.left.push(Left { key, error }),
-            }
-        }
-        Ok(count)
+        Ok(newcomers)
     }
 }
 
@@ -368,9 +431,12 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]
 
     use std::ffi::OsStr;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use tm_collector::SystemSource;
     use tm_core::RawSample;
+    use windows::Win32::System::Threading::GetProcessId;
 
     use super::*;
     use crate::WindowsSource;
@@ -393,5 +459,112 @@ mod tests {
         let (key, _) = crate::process::this_process().unwrap();
         let process = open(key, PROCESS_ACCESS_RIGHTS::default()).unwrap();
         assert_eq!(refuse_critical(&process), Ok(()));
+    }
+
+    /// A command prompt that waits, with another one in it. Ends with the test.
+    struct Family {
+        parent: Child,
+        keys: [ProcessKey; 2],
+    }
+
+    impl Family {
+        fn start() -> Self {
+            let mut parent = Command::new("cmd.exe")
+                .args(["/d", "/c", "cmd.exe /d /k & rem"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut source = WindowsSource::new().unwrap();
+            let mut sample = RawSample::default();
+            for _ in 0..200 {
+                source.sample(&mut sample).unwrap();
+                let find = |test: &dyn Fn(&RawProcess) -> bool| {
+                    sample.processes.iter().find(|p| test(p)).map(|p| p.key)
+                };
+                let id = parent.id();
+                let is_shell = |p: &RawProcess| p.name.eq_ignore_ascii_case("cmd.exe");
+                let Some(key) = find(&|p| p.key.pid == id) else {
+                    continue;
+                };
+                // Not one that a former owner of the id has left behind.
+                let is_child = |p: &RawProcess| p.parent_pid == id && p.key.created > key.created;
+                if let Some(child) = find(&|p| is_child(p) && is_shell(p)) {
+                    let keys = [key, child];
+                    return Self { parent, keys };
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let _ = parent.kill();
+            let _ = parent.wait();
+            panic!("no child");
+        }
+
+        fn are_running(&self) -> [bool; 2] {
+            self.keys.map(|key| WindowsControl::new().is_running(key))
+        }
+    }
+
+    impl Drop for Family {
+        fn drop(&mut self) {
+            // The child ends with its input, which it shares.
+            drop(self.parent.stdin.take());
+            let _ = self.parent.wait();
+        }
+    }
+
+    #[test]
+    fn every_action_refuses_a_critical_process() {
+        let control = WindowsControl {
+            refuse_critical: |_| Err(ControlError::Critical),
+        };
+        let family = Family::start();
+        let [key, _] = family.keys;
+        assert_eq!(control.close(key), Err(ControlError::Critical));
+        assert_eq!(control.terminate(key), Err(ControlError::Critical));
+        assert_eq!(control.suspend(key), Err(ControlError::Critical));
+        let error = ControlError::Critical;
+        assert_eq!(control.terminate_tree(key, &[]), [Left { key, error }]);
+        assert_eq!(family.are_running(), [true, true]);
+    }
+
+    /// Which process of `one_critical_member_saves_the_tree` counts as critical.
+    static CRITICAL: AtomicU32 = AtomicU32::new(0);
+
+    fn is_marked(process: &Process) -> bool {
+        // SAFETY: the handle is open.
+        unsafe { GetProcessId(process.handle()) == CRITICAL.load(Ordering::Relaxed) }
+    }
+
+    #[test]
+    fn one_critical_member_saves_the_tree() {
+        let family = Family::start();
+        let [root, child] = family.keys;
+        CRITICAL.store(child.pid, Ordering::Relaxed);
+        let critical = WindowsControl {
+            refuse_critical: |process| match is_marked(process) {
+                true => Err(ControlError::Critical),
+                false => Ok(()),
+            },
+        };
+        let unknown = WindowsControl {
+            refuse_critical: |process| match is_marked(process) {
+                true => Err(ControlError::NeedsAdministrator),
+                false => Ok(()),
+            },
+        };
+        for (control, error) in [
+            (critical, ControlError::Critical),
+            (unknown, ControlError::NeedsAdministrator),
+        ] {
+            let left = Left { key: root, error };
+            assert_eq!(control.terminate_tree(root, &[]), [left]);
+            assert_eq!(family.are_running(), [true, true]);
+        }
+        let harmless = WindowsControl {
+            refuse_critical: |_| Ok(()),
+        };
+        assert_eq!(harmless.terminate_tree(root, &[]), []);
+        assert_eq!(family.are_running(), [false, false]);
     }
 }

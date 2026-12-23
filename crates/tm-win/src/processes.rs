@@ -63,6 +63,20 @@ impl ProcessReader {
     }
 }
 
+/// Whether every thread of a process waits to be resumed. `false` if it has ended.
+pub(crate) fn is_suspended(key: ProcessKey) -> Result<bool, SourceError> {
+    let mut buffer = Buffer::default();
+    buffer.read_processes()?;
+    let bytes = buffer.bytes();
+    for entry in entries(bytes, bytes.as_ptr().addr()) {
+        let entry = entry.map_err(unsupported)?;
+        if (entry.process.pid, entry.process.created) == (key.pid, key.created) {
+            return Ok(entry.is_suspended());
+        }
+    }
+    Ok(false)
+}
+
 fn identify(key: ProcessKey, entry: &Entry<'_>) -> Identity {
     if key.pid == 0 {
         return Identity {

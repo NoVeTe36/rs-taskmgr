@@ -26,6 +26,8 @@ const PATIENCE: Duration = Duration::from_secs(3);
 const CHECK_EVERY: Duration = Duration::from_millis(500);
 /// How long the window says that an action has worked.
 const GOOD_NEWS: Duration = Duration::from_secs(4);
+/// So many unfinished actions wait behind the one that is shown.
+const MOST_EARLIER: usize = 16;
 /// Of names in a message.
 const NAME_LIMIT: usize = 60;
 
@@ -46,12 +48,12 @@ pub enum Verb {
 ///
 /// Every method waits for the user's answer to Windows, on a thread of its own.
 pub trait Elevation: Send + Sync {
-    /// Whether the action worked for all of the processes, at most [`MOST_ELEVATED`].
+    /// Acts on at most [`MOST_ELEVATED`] processes.
     ///
     /// # Errors
     ///
     /// [`ElevateError::Cancelled`] if the user said no.
-    fn act(&self, verb: Verb, keys: &[ProcessKey]) -> Result<bool, ElevateError>;
+    fn act(&self, verb: Verb, keys: &[ProcessKey]) -> Result<Answer, ElevateError>;
 
     /// Opens a second window that has administrator rights.
     ///
@@ -59,6 +61,18 @@ pub trait Elevation: Send + Sync {
     ///
     /// [`ElevateError::Cancelled`] if the user said no.
     fn restart(&self) -> Result<(), ElevateError>;
+}
+
+/// What came of an action with administrator rights. That run cannot say more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Done,
+    /// It should close, but none of the processes has a window to ask.
+    NoWindow,
+    /// It did not work for all of the processes.
+    SomeLeft,
+    /// The run ended before it was done.
+    Broken,
 }
 
 /// So many processes fit on a command line with room to spare.
@@ -110,12 +124,18 @@ impl From<ElevateError> for State {
 }
 
 pub struct Action {
+    /// Tells the actions apart when one is done.
+    id: u64,
     pub verb: Verb,
     /// What the user pointed at.
     pub name: String,
     /// The processes it is about. For a tree, the first one is the root.
     pub keys: Vec<ProcessKey>,
     pub state: State,
+    /// Goes on with administrator rights, which the user has given for it once already.
+    is_elevated: bool,
+    /// Left for another reason than missing rights, while an elevated run works on the rest.
+    others: Vec<Left>,
     path: Option<Arc<OsStr>>,
     names: HashMap<ProcessKey, String>,
     /// Waits for the result. Dropping it stops only the waiting, never the work.
@@ -123,6 +143,14 @@ pub struct Action {
 }
 
 impl Action {
+    /// Whether the user still has to see how it stands, also when another action follows.
+    fn is_unfinished(&self) -> bool {
+        !matches!(
+            self.state,
+            State::Asking | State::Done | State::Cancelled | State::Refused
+        )
+    }
+
     /// The processes for which administrator rights could help, and the action for them.
     fn to_elevate(&self) -> Option<(Verb, Vec<ProcessKey>)> {
         let State::Failed(left) = &self.state else {
@@ -192,7 +220,19 @@ impl TaskManager {
         } else {
             State::Running
         };
-        self.action = Some(Action {
+        // A held key says the same again and again.
+        let is_same = |old: &Action| {
+            (old.verb, &old.state, &old.keys) == (verb, &State::Running, &keys)
+                && verb != Verb::Locate
+        };
+        if self.action.iter().chain(&self.earlier).any(is_same) {
+            return;
+        }
+        self.last_action += 1;
+        let action = Action {
+            id: self.last_action,
+            is_elevated: false,
+            others: Vec::new(),
             verb,
             name: subject.name.clone(),
             path: subject.path.clone(),
@@ -200,8 +240,30 @@ impl TaskManager {
             state,
             names,
             _waiting: Task::ready(()),
-        });
+        };
+        self.show(action);
         self.follow_state(window, cx);
+        // Shows nothing unless it fails, so it must not hide what is there.
+        if verb == Verb::Locate
+            && let Some(earlier) = self.earlier.pop()
+        {
+            self.earlier.extend(self.action.replace(earlier));
+        }
+    }
+
+    /// Puts an action in front of the others. Those that are not finished come back after it.
+    fn show(&mut self, action: Action) {
+        let before = self.action.replace(action);
+        self.earlier.extend(before.filter(Action::is_unfinished));
+        if self.earlier.len() > MOST_EARLIER {
+            self.earlier.remove(0);
+        }
+    }
+
+    /// Goes back to the last action that is not finished, if there is one.
+    fn show_earlier(&mut self, cx: &mut Context<Self>) {
+        self.action = self.earlier.pop();
+        cx.notify();
     }
 
     /// The user said yes.
@@ -210,16 +272,19 @@ impl TaskManager {
             && action.state == State::Asking
         {
             window.focus(&self.list_focus, cx);
-            action.state = State::Running;
+            action.state = if action.is_elevated {
+                State::Elevating
+            } else {
+                State::Running
+            };
             self.follow_state(window, cx);
         }
     }
 
     /// The user said no, or has read the message.
     pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.action = None;
+        self.show_earlier(cx);
         window.focus(&self.list_focus, cx);
-        cx.notify();
     }
 
     /// Asks whether to end what did not close.
@@ -238,8 +303,16 @@ impl TaskManager {
         if let Some(action) = &mut self.action
             && let Some((verb, keys)) = action.to_elevate()
         {
+            // The button goes away, and the keys of the list have to work.
+            window.focus(&self.list_focus, cx);
+            if let State::Failed(left) = &action.state {
+                // A tree is done again as a whole.
+                let is_other = |left: &&Left| verb != Verb::EndTree && !keys.contains(&left.key);
+                action.others = left.iter().filter(is_other).cloned().collect();
+            }
             action.verb = verb;
             action.keys = keys;
+            action.is_elevated = true;
             action.state = State::Elevating;
             self.follow_state(window, cx);
         }
@@ -262,7 +335,11 @@ impl TaskManager {
             };
             // Fails only when the window is gone.
             let _ = this.update(cx, |this, cx| {
-                this.action = Some(Action {
+                this.last_action += 1;
+                let action = Action {
+                    id: this.last_action,
+                    is_elevated: false,
+                    others: Vec::new(),
                     verb: Verb::End,
                     name: text::TITLE.into(),
                     keys: Vec::new(),
@@ -270,7 +347,8 @@ impl TaskManager {
                     path: None,
                     names: HashMap::new(),
                     _waiting: Task::ready(()),
-                });
+                };
+                this.show(action);
                 cx.notify();
             });
         });
@@ -282,6 +360,7 @@ impl TaskManager {
         let Some(action) = &mut self.action else {
             return;
         };
+        let id = action.id;
         match action.state {
             State::Asking => window.focus(&self.question.yes, cx),
             State::Running => {
@@ -308,7 +387,8 @@ impl TaskManager {
                         Err(_) => After::Is(State::Broken),
                     };
                     // Fails only when the window is gone.
-                    let _ = this.update_in(cx, |this, window, cx| this.finish(after, window, cx));
+                    let _ =
+                        this.update_in(cx, |this, window, cx| this.finish(id, after, window, cx));
                 });
             }
             State::Elevating => {
@@ -320,16 +400,19 @@ impl TaskManager {
                 let work = away(move || elevation.act(verb, &all));
                 action._waiting = cx.spawn_in(window, async move |this, cx| {
                     let after = match work.recv().await {
-                        Ok(Ok(true)) if verb == Verb::Close => {
+                        Ok(Ok(Answer::Done)) if verb == Verb::Close => {
                             watch_closing(control, keys, cx).await
                         }
-                        Ok(Ok(true)) => After::Is(State::Done),
-                        Ok(Ok(false)) => After::Is(State::StillRefused),
+                        Ok(Ok(Answer::Done)) => After::Is(State::Done),
+                        Ok(Ok(Answer::NoWindow)) => After::Ask,
+                        Ok(Ok(Answer::SomeLeft)) => After::Is(State::StillRefused),
+                        Ok(Ok(Answer::Broken)) => After::Is(State::Broken),
                         Ok(Err(error)) => After::Is(error.into()),
                         Err(_) => After::Is(State::Broken),
                     };
                     // Fails only when the window is gone.
-                    let _ = this.update_in(cx, |this, window, cx| this.finish(after, window, cx));
+                    let _ =
+                        this.update_in(cx, |this, window, cx| this.finish(id, after, window, cx));
                 });
             }
             State::Done | State::Cancelled => {
@@ -337,8 +420,10 @@ impl TaskManager {
                     cx.background_executor().timer(GOOD_NEWS).await;
                     // Fails only when the window is gone.
                     let _ = this.update(cx, |this, cx| {
-                        this.action = None;
-                        cx.notify();
+                        // Another action may have taken its place.
+                        if this.action.as_ref().is_some_and(|action| action.id == id) {
+                            this.show_earlier(cx);
+                        }
                     });
                 });
             }
@@ -352,23 +437,36 @@ impl TaskManager {
         }
     }
 
-    fn finish(&mut self, after: After, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(action) = &mut self.action else {
+    fn finish(&mut self, id: u64, after: After, window: &mut Window, cx: &mut Context<Self>) {
+        let is_in_front = self.action.as_ref().is_some_and(|action| action.id == id);
+        let mut all = self.action.iter_mut().chain(&mut self.earlier);
+        let Some(action) = all.find(|action| action.id == id) else {
             return;
         };
         action.state = match after {
+            After::Is(State::Done) if !action.others.is_empty() => {
+                let others = std::mem::take(&mut action.others);
+                action.keys.extend(others.iter().map(|left| left.key));
+                State::Failed(others)
+            }
             After::Is(state) => state,
             After::StillOpen(keys) => {
                 action.keys = keys;
                 State::StillOpen
             }
+            // A question that comes up out of nowhere could get an answer meant for the list.
+            After::Ask if !is_in_front => State::StillOpen,
             After::Ask => {
                 action.verb = Verb::End;
                 State::Asking
             }
         };
-        // Runs inside the task that this replaces, as the last thing that it does.
-        self.follow_state(window, cx);
+        if is_in_front {
+            // Runs inside the task that this replaces, as the last thing that it does.
+            self.follow_state(window, cx);
+        } else {
+            self.earlier.retain(Action::is_unfinished);
+        }
     }
 
     /// The line below the table about the last action.

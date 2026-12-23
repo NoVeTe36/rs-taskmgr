@@ -135,7 +135,7 @@ pub(crate) fn start(
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(1000.0), px(680.0)),
+                size(px(1100.0), px(720.0)),
                 cx,
             ))),
             window_min_size: Some(size(px(720.0), px(420.0))),
@@ -211,6 +211,9 @@ pub(crate) struct TaskManager {
     pub(crate) control: Arc<dyn ProcessControl>,
     pub(crate) locate: Locate,
     pub(crate) elevation: Option<Arc<dyn Elevation>>,
+    /// Not finished when another action came, from old to new.
+    pub(crate) earlier: Vec<Action>,
+    pub(crate) last_action: u64,
     pub(crate) restarting: Task<()>,
     /// The last thing that the user did to a process.
     pub(crate) action: Option<Action>,
@@ -282,6 +285,8 @@ impl TaskManager {
             control,
             locate,
             elevation: None,
+            earlier: Vec::new(),
+            last_action: 0,
             restarting: Task::ready(()),
             action: None,
             question: Question::new(cx),

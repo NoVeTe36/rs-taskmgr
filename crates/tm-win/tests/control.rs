@@ -111,11 +111,14 @@ fn work(running: &Running) -> u64 {
 fn terminate_ends_the_child() {
     let mut idle = Running::start("idle");
     let key = idle.key();
-    WindowsControl.terminate(key).unwrap();
+    WindowsControl::new().terminate(key).unwrap();
     assert!(idle.0.try_wait().unwrap().is_some(), "waits for the end");
     // `idle` still holds a handle, so Windows still knows the id.
-    assert_eq!(WindowsControl.terminate(key), Err(ControlError::Gone));
-    assert_eq!(WindowsControl.close(key), Err(ControlError::Gone));
+    assert_eq!(
+        WindowsControl::new().terminate(key),
+        Err(ControlError::Gone)
+    );
+    assert_eq!(WindowsControl::new().close(key), Err(ControlError::Gone));
 }
 
 /// The processes that `parent` started and that are still running.
@@ -128,7 +131,7 @@ fn children(parent: ProcessKey) -> Vec<ProcessKey> {
         .filter(|process| process.parent_pid == parent.pid && process.key.created > parent.created)
         .map(|process| process.key);
     children
-        .filter(|&key| WindowsControl.is_running(key))
+        .filter(|&key| WindowsControl::new().is_running(key))
         .collect()
 }
 
@@ -140,7 +143,7 @@ fn tree_is_scanned_again() {
     while children(key).len() < 3 {
         assert!(Instant::now() < deadline, "no children");
     }
-    assert_eq!(WindowsControl.terminate_tree(key, &[]), []);
+    assert_eq!(WindowsControl::new().terminate_tree(key, &[]), []);
     assert!(parent.0.try_wait().unwrap().is_some());
     assert_eq!(children(key), []);
 }
@@ -149,9 +152,9 @@ fn tree_is_scanned_again() {
 fn tree_leaves_out_the_spared() {
     let mut parent = Running::start("parent");
     let key = parent.key();
-    assert_eq!(WindowsControl.terminate_tree(key, &[key.pid]), []);
+    assert_eq!(WindowsControl::new().terminate_tree(key, &[key.pid]), []);
     assert!(parent.0.try_wait().unwrap().is_none());
-    assert_eq!(WindowsControl.terminate_tree(key, &[]), []);
+    assert_eq!(WindowsControl::new().terminate_tree(key, &[]), []);
 }
 
 #[test]
@@ -162,23 +165,23 @@ fn wrong_creation_time_touches_nothing() {
         ..window.key()
     };
     let gone = ControlError::Gone;
-    assert_eq!(WindowsControl.close(key), Err(gone.clone()));
-    assert_eq!(WindowsControl.terminate(key), Err(gone.clone()));
+    assert_eq!(WindowsControl::new().close(key), Err(gone.clone()));
+    assert_eq!(WindowsControl::new().terminate(key), Err(gone.clone()));
     let left = Left {
         key,
         error: gone.clone(),
     };
-    assert_eq!(WindowsControl.terminate_tree(key, &[]), [left]);
-    assert!(!WindowsControl.is_running(key));
-    assert_eq!(WindowsControl.suspend(key), Err(gone.clone()));
-    assert_eq!(WindowsControl.resume(key), Err(gone.clone()));
-    assert_eq!(WindowsControl.priority(key), Err(gone.clone()));
-    let result = WindowsControl.set_priority(key, Priority::Low);
+    assert_eq!(WindowsControl::new().terminate_tree(key, &[]), [left]);
+    assert!(!WindowsControl::new().is_running(key));
+    assert_eq!(WindowsControl::new().suspend(key), Err(gone.clone()));
+    assert_eq!(WindowsControl::new().resume(key), Err(gone.clone()));
+    assert_eq!(WindowsControl::new().priority(key), Err(gone.clone()));
+    let result = WindowsControl::new().set_priority(key, Priority::Low);
     assert_eq!(result, Err(gone));
 
     std::thread::sleep(Duration::from_millis(300));
     assert!(window.0.try_wait().unwrap().is_none(), "still running");
-    let priority = WindowsControl.priority(window.key());
+    let priority = WindowsControl::new().priority(window.key());
     assert_eq!(priority, Ok(Some(Priority::Normal)));
 }
 
@@ -186,7 +189,7 @@ fn wrong_creation_time_touches_nothing() {
 fn close_asks_the_window() {
     let mut window = Running::start("window");
     let mut other = Running::start("window");
-    let result = WindowsControl.close(window.key());
+    let result = WindowsControl::new().close(window.key());
     assert_eq!(result, Ok(Closing::Asked));
     assert!(has_ended(&mut window), "closing its window ends the child");
     // Not the code that `terminate` gives.
@@ -197,29 +200,42 @@ fn close_asks_the_window() {
 #[test]
 fn process_without_a_window_is_left_running() {
     let mut idle = Running::start("idle");
-    let result = WindowsControl.close(idle.key());
+    let result = WindowsControl::new().close(idle.key());
     assert_eq!(result, Ok(Closing::NoWindow));
     assert!(idle.0.try_wait().unwrap().is_none());
 }
 
 #[test]
 fn suspended_child_stops_working() {
-    assert!(WindowsControl.can_suspend());
+    assert!(WindowsControl::new().can_suspend());
     let busy = Running::start("busy");
     assert!(work(&busy) > 0);
-    WindowsControl.suspend(busy.key()).unwrap();
+    WindowsControl::new().suspend(busy.key()).unwrap();
     // The threads stop a moment after the call.
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(work(&busy), 0);
-    WindowsControl.resume(busy.key()).unwrap();
+    WindowsControl::new().resume(busy.key()).unwrap();
+    assert!(work(&busy) > 0);
+}
+
+/// Windows counts, but nobody at the window does.
+#[test]
+fn one_resume_undoes_every_suspend() {
+    let busy = Running::start("busy");
+    for _ in 0..3 {
+        WindowsControl::new().suspend(busy.key()).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(work(&busy), 0);
+    WindowsControl::new().resume(busy.key()).unwrap();
     assert!(work(&busy) > 0);
 }
 
 #[test]
 fn suspended_child_can_be_ended() {
     let mut busy = Running::start("busy");
-    WindowsControl.suspend(busy.key()).unwrap();
-    WindowsControl.terminate(busy.key()).unwrap();
+    WindowsControl::new().suspend(busy.key()).unwrap();
+    WindowsControl::new().terminate(busy.key()).unwrap();
     assert!(busy.0.try_wait().unwrap().is_some());
 }
 
@@ -233,8 +249,10 @@ fn priority_is_read_back() {
         Priority::High,
         Priority::Normal,
     ] {
-        WindowsControl.set_priority(idle.key(), priority).unwrap();
-        let now = WindowsControl.priority(idle.key());
+        WindowsControl::new()
+            .set_priority(idle.key(), priority)
+            .unwrap();
+        let now = WindowsControl::new().priority(idle.key());
         assert_eq!(now, Ok(Some(priority)));
     }
 }

@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 #[cfg(windows)]
 fn main() -> ExitCode {
-    if let Some(code) = elevated::run(&tm_win::WindowsControl) {
+    if let Some(code) = elevated::run(&tm_win::WindowsControl::new()) {
         return code;
     }
     match run() {
@@ -34,12 +34,17 @@ fn run() -> anyhow::Result<()> {
     use tm_ui::Services;
     use tm_win::{WindowsControl, WindowsDetails, WindowsIcons, WindowsSource};
 
+    let is_elevated = tm_win::is_elevated();
+    if is_elevated {
+        // Without it, the window still shows why an action was refused.
+        let _ = tm_win::reach_system_processes();
+    }
     let services = Services {
         open_source: Box::new(|| Ok(Box::new(WindowsSource::new()?))),
         details: Arc::new(WindowsDetails),
-        control: Arc::new(WindowsControl),
+        control: Arc::new(WindowsControl::new()),
         locate: Arc::new(tm_win::show_in_folder),
-        elevation: (!tm_win::is_elevated()).then(|| Arc::new(elevated::Relaunch) as _),
+        elevation: (!is_elevated).then(|| Arc::new(elevated::Relaunch) as _),
         open_icons: Box::new(|| Some(Box::new(WindowsIcons::new()?))),
     };
     #[cfg(feature = "measure")]

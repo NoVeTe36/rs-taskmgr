@@ -15,7 +15,7 @@ use tm_core::{
 };
 
 use super::*;
-use crate::actions::{State, Verb};
+use crate::actions::{Answer, State, Verb};
 use crate::table::{Item, Layout};
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -306,13 +306,16 @@ impl<'a> Test<'a> {
         }
     }
 
+    /// Changes the world, and waits until the table shows it.
     fn change(&mut self, processes: Vec<RawProcess>) {
-        let first = processes[0].clone();
-        self.world.set(processes);
+        self.world.set(processes.clone());
         self.wait_until(|view| {
-            view.collector.latest().is_some_and(|latest| {
-                latest.seq == view.shown && latest.processes[0].working_set == first.working_set
-            })
+            let rows = view.table.rows();
+            let is_shown = |process: &RawProcess| {
+                let mut rows = rows.iter();
+                rows.any(|row| (row.key, row.working_set) == (process.key, process.working_set))
+            };
+            rows.len() == processes.len() && processes.iter().all(is_shown)
         });
     }
 
@@ -813,6 +816,15 @@ fn pass(test: &mut Test, time: Duration) {
     }
 }
 
+/// Lets time pass until `done`, however long the threads of actions take.
+fn pass_until(test: &mut Test, done: impl Fn(&TaskManager) -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !test.view.read_with(test.cx, |view, _| done(view)) {
+        assert!(Instant::now() < deadline, "nothing happened");
+        pass(test, Duration::from_millis(100));
+    }
+}
+
 fn state(view: &TaskManager) -> Option<&State> {
     view.action.as_ref().map(|action| &action.state)
 }
@@ -847,8 +859,7 @@ fn delete_closes_the_selected_app(cx: &mut TestAppContext) {
     test.cx.simulate_keystrokes("delete");
     assert!(test.cx.debug_bounds("question").is_none());
     test.wait_until(|view| state(view) == Some(&State::Running));
-    pass(&mut test, Duration::from_millis(500));
-    test.wait_until(|view| state(view) == Some(&State::Done));
+    pass_until(&mut test, |view| state(view) == Some(&State::Done));
     assert_eq!(
         test.control.calls(),
         [("close", 1), ("close", 2), ("close", 3)]
@@ -940,8 +951,7 @@ fn asks_to_force_after_three_seconds(cx: &mut TestAppContext) {
     thread::sleep(Duration::from_millis(100));
     pass(&mut test, Duration::from_millis(2500));
     assert!(test.cx.debug_bounds("force").is_none());
-    pass(&mut test, Duration::from_millis(500));
-    test.wait_until(|view| state(view) == Some(&State::StillOpen));
+    pass_until(&mut test, |view| state(view) == Some(&State::StillOpen));
     test.click("force");
     answer(&mut test, "enter");
     test.wait_until(|view| state(view) == Some(&State::Done));
@@ -1068,8 +1078,9 @@ fn menu_entry_works_with_the_mouse(cx: &mut TestAppContext) {
     right_click(&mut test, "row-1");
     test.click("entry-0");
     assert!(test.cx.debug_bounds("menu").is_none());
-    pass(&mut test, Duration::from_millis(500));
-    assert_eq!(test.control.calls(), [("close", 2)]);
+    let control = test.control.clone();
+    test.wait_until(|_| !control.calls().is_empty());
+    assert_eq!(control.calls(), [("close", 2)]);
 }
 
 #[gpui::test]
@@ -1204,12 +1215,12 @@ fn process_that_ended_meanwhile_is_no_problem(cx: &mut TestAppContext) {
 
 /// Stands for Windows' question and the elevated run.
 struct FakeElevation {
-    answer: Result<bool, ElevateError>,
+    answer: Result<Answer, ElevateError>,
     asked: Mutex<Vec<(Verb, Vec<u32>)>>,
 }
 
 impl Elevation for FakeElevation {
-    fn act(&self, verb: Verb, keys: &[ProcessKey]) -> Result<bool, ElevateError> {
+    fn act(&self, verb: Verb, keys: &[ProcessKey]) -> Result<Answer, ElevateError> {
         let pids = keys.iter().map(|key| key.pid).collect();
         self.asked.lock().unwrap().push((verb, pids));
         self.answer.clone()
@@ -1221,7 +1232,7 @@ impl Elevation for FakeElevation {
 }
 
 /// Ends an app of which Windows protects one process, then presses the button with the shield.
-fn elevate(test: &mut Test, answers: Result<bool, ElevateError>) -> Arc<FakeElevation> {
+fn elevate(test: &mut Test, answers: Result<Answer, ElevateError>) -> Arc<FakeElevation> {
     let elevation = Arc::new(FakeElevation {
         answer: answers,
         asked: Mutex::default(),
@@ -1250,9 +1261,21 @@ fn elevate(test: &mut Test, answers: Result<bool, ElevateError>) -> Arc<FakeElev
 #[gpui::test]
 fn shield_acts_only_on_what_needs_it(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
-    let elevation = elevate(&mut test, Ok(true));
-    test.wait_until(|view| state(view) == Some(&State::Done));
+    let elevation = elevate(&mut test, Ok(Answer::Done));
+    // The other one is still there, and nobody may think that all went well.
+    let critical = Left {
+        key: item_key(3),
+        error: ControlError::Critical,
+    };
+    let failed = State::Failed(vec![critical]);
+    test.wait_until(|view| state(view) == Some(&failed));
     assert_eq!(*elevation.asked.lock().unwrap(), [(Verb::End, vec![2])]);
+    // The keys of the list work again.
+    test.cx.simulate_keystrokes("down");
+    assert_ne!(test.selected(), None);
+    assert!(test.view.update_in(test.cx, |view, window, _| {
+        view.list_focus.is_focused(window)
+    }));
 }
 
 #[gpui::test]
@@ -1269,7 +1292,7 @@ fn saying_no_to_windows_changes_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn says_when_even_an_administrator_cannot(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
-    elevate(&mut test, Ok(false));
+    elevate(&mut test, Ok(Answer::SomeLeft));
     test.wait_until(|view| state(view) == Some(&State::StillRefused));
     assert!(test.cx.debug_bounds("elevate").is_none());
 }
@@ -1359,4 +1382,65 @@ fn charts_are_there_and_follow_the_snapshots(cx: &mut TestAppContext) {
     let count = |view: &TaskManager| view.history.points(Series::Memory, view.taken).count();
     let first = test.view.read_with(test.cx, |view, _| count(view));
     test.wait_until(|view| count(view) > first + 5);
+}
+
+#[gpui::test]
+fn no_window_behind_the_shield_asks_to_end(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    let elevation = Arc::new(FakeElevation {
+        answer: Ok(Answer::NoWindow),
+        asked: Mutex::default(),
+    });
+    let given = elevation.clone();
+    test.view
+        .update(test.cx, |view, _| view.elevation = Some(given));
+    let refusal = (1, ControlError::NeedsAdministrator);
+    test.control.refusals.lock().unwrap().extend([refusal]);
+    test.click("row-0");
+    test.cx.simulate_keystrokes("delete");
+    test.wait_until(|view| matches!(state(view), Some(State::Failed(_))));
+    test.click("elevate");
+    test.wait_until(|view| state(view) == Some(&State::Asking));
+    answer(&mut test, "enter");
+    // Straight with the rights: without them it was refused already.
+    test.wait_until(|_| elevation.asked.lock().unwrap().len() == 2);
+    let asked = elevation.asked.lock().unwrap().clone();
+    assert_eq!(asked, [(Verb::Close, vec![1]), (Verb::End, vec![1])]);
+    assert_eq!(test.control.calls(), [("close", 1)]);
+}
+
+#[gpui::test]
+fn unfinished_action_comes_back(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.control.stubborn.lock().unwrap().insert(1);
+    test.click("row-0");
+    test.cx.simulate_keystrokes("delete");
+    let control = test.control.clone();
+    test.wait_until(|_| control.calls().len() == 1);
+    // A second action before the first one has given up.
+    test.cx.simulate_keystrokes("down delete");
+    test.wait_until(|_| control.calls().len() == 2);
+    pass_until(&mut test, |view| state(view) == Some(&State::StillOpen));
+    let keys = test.view.read_with(test.cx, |view, _| {
+        view.action.as_ref().unwrap().keys.clone()
+    });
+    assert_eq!(keys, [item_key(1)]);
+    // Neither does a question that is taken back lose it.
+    test.cx.simulate_keystrokes("shift-delete");
+    test.wait_until(|view| state(view) == Some(&State::Asking));
+    answer(&mut test, "escape");
+    test.wait_until(|view| state(view) == Some(&State::StillOpen));
+    assert!(test.cx.debug_bounds("force").is_some());
+}
+
+#[gpui::test]
+fn held_delete_asks_once(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.control.stubborn.lock().unwrap().insert(1);
+    test.click("row-0");
+    test.cx
+        .simulate_keystrokes("delete delete delete delete delete");
+    test.wait_until(|view| view.earlier.is_empty());
+    pass_until(&mut test, |view| state(view) == Some(&State::StillOpen));
+    assert_eq!(test.control.calls(), [("close", 1)]);
 }

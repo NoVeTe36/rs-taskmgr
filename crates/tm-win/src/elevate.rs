@@ -3,9 +3,14 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use tm_collector::ElevateError;
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
-use windows::Win32::Foundation::{ERROR_CANCELLED, HANDLE};
+use windows::Win32::Foundation::{ERROR_CANCELLED, GetLastError, HANDLE, LUID};
+use windows::Win32::Security::{
+    AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME,
+    SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, INFINITE, PROCESS_BASIC_INFORMATION, WaitForSingleObject,
+    GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken, PROCESS_BASIC_INFORMATION,
+    WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -93,6 +98,43 @@ fn failed(call: &'static str, error: &Error) -> ElevateError {
     }
 }
 
+/// Lets this process reach those of the system, as Task Manager does. Only for administrators.
+///
+/// Without it, services refuse even an administrator. Windows keeps protecting some processes.
+///
+/// # Errors
+///
+/// If this process has no administrator rights.
+pub fn reach_system_processes() -> Result<(), ElevateError> {
+    let mut token = HANDLE::default();
+    let rights = TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY;
+    // SAFETY: the pseudo handle is always valid and `token` is live.
+    unsafe { OpenProcessToken(GetCurrentProcess(), rights, &mut token) }
+        .map_err(|error| failed("OpenProcessToken", &error))?;
+    // SAFETY: the handle was just opened here and has no other owner.
+    let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
+    let mut privileges = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        Privileges: [LUID_AND_ATTRIBUTES {
+            Luid: LUID::default(),
+            Attributes: SE_PRIVILEGE_ENABLED,
+        }],
+    };
+    let luid = &mut privileges.Privileges[0].Luid;
+    // SAFETY: the name is a static text and `luid` is live.
+    unsafe { LookupPrivilegeValueW(None, SE_DEBUG_NAME, luid) }
+        .map_err(|error| failed("LookupPrivilegeValueW", &error))?;
+    let handle = HANDLE(token.as_raw_handle());
+    // SAFETY: `token` is open with the right to change privileges, and `privileges` holds as many
+    // as it says.
+    let result = unsafe {
+        AdjustTokenPrivileges(handle, false, Some(&raw const privileges), 0, None, None)
+            // Succeeds also when it changed nothing, and tells only this way.
+            .and_then(|()| GetLastError().ok())
+    };
+    result.map_err(|error| failed("AdjustTokenPrivileges", &error))
+}
+
 /// Whether this process runs as an administrator already. `false` if Windows does not say.
 #[must_use]
 pub fn is_elevated() -> bool {
@@ -121,7 +163,38 @@ pub fn parent_id() -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]
+
+    use tm_collector::SystemSource;
+    use tm_core::RawSample;
+    use windows::Win32::System::Threading::PROCESS_SET_INFORMATION;
+
     use super::*;
+    use crate::WindowsSource;
+    use crate::process::Process;
+
+    /// Only opens them. Fails before the privilege also as an administrator.
+    #[test]
+    fn administrator_reaches_services() {
+        if !is_elevated() {
+            assert!(reach_system_processes().is_err());
+            return;
+        }
+        let mut sample = RawSample::default();
+        WindowsSource::new().unwrap().sample(&mut sample).unwrap();
+        let services = sample.processes.iter();
+        let services = services.filter(|process| *process.name == *OsStr::new("svchost.exe"));
+        let keys: Vec<_> = services.map(|process| process.key).collect();
+        let open = |key: &&_| Process::open_for(**key, PROCESS_SET_INFORMATION).is_ok();
+        let before = keys.iter().filter(open).count();
+        reach_system_processes().unwrap();
+        let after = keys.iter().filter(open).count();
+        let all = keys.len();
+        assert!(
+            after > before || before == all,
+            "{before}, then {after} of {all}"
+        );
+    }
 
     #[test]
     fn cancelled_prompt_is_not_an_error() {

@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use tm_collector::{Closing, ControlError, ElevateError, Priority, ProcessControl};
 use tm_core::{ProcessKey, is_system};
-use tm_ui::{Elevation, MOST_ELEVATED, Verb};
+use tm_ui::{Answer, Elevation, MOST_ELEVATED, Verb};
 use tm_win::run_elevated;
 
 const ACT: &str = "--act";
@@ -36,6 +36,7 @@ const VERBS: [(&str, Verb); 10] = [
 const ALL_DONE: u8 = 0;
 const SOME_LEFT: u8 = 1;
 const STRANGE_ARGUMENTS: u8 = 2;
+const NO_WINDOW: u8 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Request {
@@ -68,30 +69,45 @@ impl Request {
         (is_whole && is_sized && is_one_tree).then_some(Self { verb: *verb, keys })
     }
 
-    /// Whether it worked for every process. Each is checked again: its id may have gone to another
+    /// Does it to every process. Each is checked again: its id may have gone to another
     /// process while Windows was asking the user.
-    fn perform(&self, control: &dyn ProcessControl, spared: &[u32]) -> bool {
+    fn perform(&self, control: &dyn ProcessControl, spared: &[u32]) -> Answer {
         let act = |key: ProcessKey| {
             if spared.contains(&key.pid) {
-                return Err(ControlError::Critical);
+                return Answer::SomeLeft;
             }
             let result = match self.verb {
-                Verb::Close => control.close(key).map(|answer| answer == Closing::Asked),
-                Verb::End => control.terminate(key).map(|()| true),
-                Verb::EndTree => Ok(control.terminate_tree(key, spared).is_empty()),
-                Verb::Suspend => control.suspend(key).map(|()| true),
-                Verb::Resume => control.resume(key).map(|()| true),
-                Verb::Prioritise(priority) => control.set_priority(key, priority).map(|()| true),
-                Verb::Locate => Ok(false),
+                Verb::Close => control.close(key).map(|answer| match answer {
+                    Closing::Asked => Answer::Done,
+                    Closing::NoWindow => Answer::NoWindow,
+                }),
+                Verb::End => control.terminate(key).map(|()| Answer::Done),
+                Verb::EndTree => match control.terminate_tree(key, spared).pop() {
+                    Some(left) => Err(left.error),
+                    None => Ok(Answer::Done),
+                },
+                Verb::Suspend => control.suspend(key).map(|()| Answer::Done),
+                Verb::Resume => control.resume(key).map(|()| Answer::Done),
+                Verb::Prioritise(priority) => {
+                    control.set_priority(key, priority).map(|()| Answer::Done)
+                }
+                Verb::Locate => Ok(Answer::SomeLeft),
             };
             match result {
-                Err(ControlError::Gone) if matches!(self.verb, Verb::Close | Verb::End) => Ok(true),
-                result => result,
+                Err(ControlError::Gone) if matches!(self.verb, Verb::Close | Verb::End) => {
+                    Answer::Done
+                }
+                Err(_) => Answer::SomeLeft,
+                Ok(answer) => answer,
             }
         };
         // Every process gets its turn, whatever came of the ones before.
         let results: Vec<_> = self.keys.iter().map(|&key| act(key)).collect();
-        results.iter().all(|result| *result == Ok(true))
+        // As in the window, one that was asked is enough to wait for the others.
+        [Answer::SomeLeft, Answer::Done, Answer::NoWindow]
+            .into_iter()
+            .find(|answer| results.contains(answer))
+            .unwrap_or(Answer::SomeLeft)
     }
 }
 
@@ -121,8 +137,15 @@ pub fn run(control: &dyn ProcessControl) -> Option<ExitCode> {
     let request = texts.and_then(|texts| Request::from_arguments(&texts));
     Some(ExitCode::from(match request {
         None => STRANGE_ARGUMENTS,
-        Some(request) if request.perform(control, &own) => ALL_DONE,
-        Some(_) => SOME_LEFT,
+        Some(request) => {
+            // Without it, services refuse. The answer then says so.
+            let _ = tm_win::reach_system_processes();
+            match request.perform(control, &own) {
+                Answer::Done => ALL_DONE,
+                Answer::NoWindow => NO_WINDOW,
+                Answer::SomeLeft | Answer::Broken => SOME_LEFT,
+            }
+        }
     }))
 }
 
@@ -130,15 +153,21 @@ pub fn run(control: &dyn ProcessControl) -> Option<ExitCode> {
 pub struct Relaunch;
 
 impl Elevation for Relaunch {
-    fn act(&self, verb: Verb, keys: &[ProcessKey]) -> Result<bool, ElevateError> {
+    fn act(&self, verb: Verb, keys: &[ProcessKey]) -> Result<Answer, ElevateError> {
         let request = Request {
             verb,
             keys: keys.into(),
         };
         let Some(arguments) = request.to_arguments() else {
-            return Ok(false);
+            return Ok(Answer::Broken);
         };
-        Ok(run_elevated(&arguments)?.wait()? == u32::from(ALL_DONE))
+        let code = run_elevated(&arguments)?.wait()?;
+        Ok(match u8::try_from(code) {
+            Ok(ALL_DONE) => Answer::Done,
+            Ok(SOME_LEFT) => Answer::SomeLeft,
+            Ok(NO_WINDOW) => Answer::NoWindow,
+            _ => Answer::Broken,
+        })
     }
 
     fn restart(&self) -> Result<(), ElevateError> {
@@ -226,8 +255,12 @@ mod tests {
     struct Fake(Mutex<Vec<u32>>);
 
     impl ProcessControl for Fake {
-        fn close(&self, _: ProcessKey) -> Result<Closing, ControlError> {
-            Ok(Closing::NoWindow)
+        fn close(&self, key: ProcessKey) -> Result<Closing, ControlError> {
+            match key.pid {
+                12 => Err(ControlError::Protected),
+                20 => Ok(Closing::Asked),
+                _ => Ok(Closing::NoWindow),
+            }
         }
         fn terminate(&self, key: ProcessKey) -> Result<(), ControlError> {
             self.0.lock().unwrap().push(key.pid);
@@ -267,11 +300,14 @@ mod tests {
             keys: pids.iter().map(|&pid| key(pid)).collect(),
         };
         let fake = Fake::default();
-        assert!(!request(Verb::End, &[12, 16, 8]).perform(&fake, &[]));
+        let perform = |verb, pids: &[u32]| request(verb, pids).perform(&fake, &[]);
+        assert_eq!(perform(Verb::End, &[12, 16, 8]), Answer::SomeLeft);
         assert_eq!(*fake.0.lock().unwrap(), [12, 16, 8]);
-        assert!(request(Verb::End, &[16, 8]).perform(&fake, &[]));
-        assert!(!request(Verb::Suspend, &[8]).perform(&fake, &[]));
-        assert!(!request(Verb::Close, &[8]).perform(&fake, &[]));
+        assert_eq!(perform(Verb::End, &[16, 8]), Answer::Done);
+        assert_eq!(perform(Verb::Suspend, &[8]), Answer::SomeLeft);
+        assert_eq!(perform(Verb::Close, &[8, 24]), Answer::NoWindow);
+        assert_eq!(perform(Verb::Close, &[8, 20]), Answer::Done);
+        assert_eq!(perform(Verb::Close, &[8, 20, 12]), Answer::SomeLeft);
     }
 
     #[test]
@@ -281,7 +317,7 @@ mod tests {
             verb: Verb::End,
             keys: vec![key(8)],
         };
-        assert!(!request.perform(&fake, &[8]));
+        assert_eq!(request.perform(&fake, &[8]), Answer::SomeLeft);
         assert!(fake.0.lock().unwrap().is_empty());
     }
 }

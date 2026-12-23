@@ -9,8 +9,8 @@ A native task manager for Windows 11, written in Rust.
 The window shows every process with its icon, as apps, as a tree or as a flat list, with a filter,
 sorting, the load of the whole machine with its last minute, and the path and command line of the
 selected process. It can close, end, suspend, resume and prioritise a process, and end a whole app or
-tree after a question. When Windows refuses, it offers to do that one action as administrator; the
-window itself never gets those rights. It does not show startup apps yet.
+tree after a question. When Windows refuses, it offers to do that one action as administrator. The
+window itself has no such rights, unless you choose in the menu to open it again with them. It does not show startup apps yet.
 
 ```
 cargo run --release -p tm-app
