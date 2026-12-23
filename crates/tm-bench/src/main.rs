@@ -1,19 +1,25 @@
 //! `watch` measures a running process, `collect` gives it one to measure, `snapshot` prints what the
-//! collector sees and `views` times sorting and grouping.
+//! collector sees and `views` times sorting and grouping. `open` and `scroll` run the window, built
+//! with the feature `measure`.
 //! Exit code: 0 when it worked, 2 when it did not.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use tm_bench::open;
 use tm_bench::snapshot::Options;
+use tm_bench::timing::Timing;
 
 const USAGE: &str = "usage:
   tm-bench watch --pid <PID> --seconds <N> --out <result.json>
   tm-bench collect --interval-ms <N> --seconds <N>
   tm-bench snapshot [--sort cpu|memory|io] [--top <N>]
-  tm-bench views --rows <N>";
+  tm-bench views --rows <N>
+  tm-bench open --exe <rs-taskmgr.exe> --runs <N>
+  tm-bench scroll --exe <rs-taskmgr.exe> --seconds <N> [--stall-source]";
 
 fn main() -> ExitCode {
     match run() {
@@ -51,8 +57,39 @@ fn run() -> Result<()> {
             print!("{json}");
             Ok(())
         }
+        ["open", "--exe", _, "--runs", runs] => {
+            let runs = runs.parse().context("--runs is not a whole number")?;
+            let timing = open::time_to_list(runs, |out| start_window(&args[2], &[], out))?;
+            println!("{{ \"runs\": {runs}, \"open\": {} }}", timing.to_json());
+            Ok(())
+        }
+        ["scroll", "--exe", _, "--seconds", seconds, ref stall @ ..]
+            if matches!(stall, [] | ["--stall-source"]) =>
+        {
+            let mut options = vec!["--autoscroll", seconds];
+            options.extend(stall);
+            let frames = open::frames(|out| start_window(&args[2], &options, out))?;
+            let count = frames.len();
+            let timing = Timing::from_times(frames).context("no frames")?;
+            println!("{{ \"frames\": {count}, \"frame\": {} }}", timing.to_json());
+            Ok(())
+        }
         _ => bail!("unknown arguments\n{USAGE}"),
     }
+}
+
+/// Runs the window until it has written `out`.
+fn start_window(exe: &OsStr, options: &[&str], out: &Path) -> Result<()> {
+    let status = Command::new(exe)
+        .arg("--measure")
+        .arg(out)
+        .args(options)
+        .status()
+        .with_context(|| format!("cannot start {}", exe.display()))?;
+    if !status.success() {
+        bail!("the window ended with {status}");
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -87,7 +124,6 @@ fn collect(interval: Duration, length: Duration) -> Result<()> {
     use std::sync::mpsc;
     use std::time::Instant;
 
-    use tm_bench::timing::Timing;
     use tm_collector::{Collector, Pace, SourceError, SystemSource};
     use tm_core::RawSample;
     use tm_win::WindowsSource;
@@ -106,8 +142,11 @@ fn collect(interval: Duration, length: Duration) -> Result<()> {
 
     println!("pid {}", std::process::id());
     let (sender, times) = mpsc::channel();
-    let source = Timed(WindowsSource::new()?, sender);
-    let collector = Collector::start(Box::new(source), Pace::Every(interval), Box::new(|| ()))
+    let open = Box::new(|| {
+        let source = Timed(WindowsSource::new()?, sender);
+        Ok(Box::new(source) as Box<dyn SystemSource>)
+    });
+    let collector = Collector::start(open, Pace::Every(interval), Box::new(|| ()))
         .context("cannot start the sampling thread")?;
     std::thread::sleep(length);
     if let Some(error) = collector.error() {

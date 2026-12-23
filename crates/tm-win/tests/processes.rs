@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use tm_collector::{DetailsError, ProcessDetails, SystemSource};
-use tm_core::{Differ, ProcessKey, RawProcess, RawSample};
+use tm_core::{ProcessKey, RawProcess, RawSample};
 use tm_win::{WindowsDetails, WindowsSource};
 use windows::Win32::Foundation::{FILETIME, HANDLE};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
@@ -184,21 +184,49 @@ fn child_matches_documented_apis() {
     assert_eq!(process.write_bytes, io.WriteTransferCount);
 }
 
+/// CPU time as the documented API has it, in units of 100 ns.
+fn documented_cpu_time(child: &Running) -> u64 {
+    let [mut created, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the child's handle is open and the four times are live.
+    unsafe {
+        GetProcessTimes(
+            child.handle(),
+            &mut created,
+            &mut ended,
+            &mut kernel,
+            &mut user,
+        )
+    }
+    .unwrap();
+    let units =
+        |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    units(kernel) + units(user)
+}
+
+/// Compares with what Windows says, not with a whole core: on a busy machine the child gets less.
 #[test]
-fn busy_child_uses_one_core() {
+fn cpu_time_of_a_busy_child_matches_the_documented_api() {
+    /// Two ticks of the Windows clock, in units of 100 ns.
+    const TICKS: u64 = 320_000;
     let child = Running::start("busy");
     let mut source = WindowsSource::new().unwrap();
-    let mut differ = Differ::new();
-    let mut raw = sample(&mut source);
-    let before = find(&raw, child.key()).unwrap().cpu_time;
-    let started = raw.at;
-    differ.advance(&mut raw);
-    std::thread::sleep(Duration::from_secs(2));
-    let raw = sample(&mut source);
-    let used = find(&raw, child.key()).unwrap().cpu_time - before;
-    let elapsed = (raw.at - started).as_nanos() as f64 / 100.0;
-    let percent = 100.0 * used as f64 / elapsed;
-    assert!((80.0..=105.0).contains(&percent), "{percent}");
+    let mut read = || {
+        let before = documented_cpu_time(&child);
+        let shown = find(&sample(&mut source), child.key()).unwrap().cpu_time;
+        let after = documented_cpu_time(&child);
+        assert!(
+            (before.saturating_sub(TICKS)..=after + TICKS).contains(&shown),
+            "{before} {shown} {after}"
+        );
+        shown
+    };
+    let first = read();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    // Half a second of work.
+    while read() < first + 5_000_000 {
+        assert!(Instant::now() < deadline, "the child does not work");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[test]

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 pub struct Timing {
     pub p50: Duration,
     pub p99: Duration,
+    pub max: Duration,
 }
 
 impl Timing {
@@ -28,15 +29,17 @@ impl Timing {
         Some(Self {
             p50: *rank(50)?,
             p99: *rank(99)?,
+            max: *times.last()?,
         })
     }
 
     pub fn to_json(self) -> String {
         let ms = |time: Duration| time.as_secs_f64() * 1000.0;
         format!(
-            r#"{{ "p50_ms": {:.3}, "p99_ms": {:.3} }}"#,
+            r#"{{ "p50_ms": {:.3}, "p99_ms": {:.3}, "max_ms": {:.3} }}"#,
             ms(self.p50),
-            ms(self.p99)
+            ms(self.p99),
+            ms(self.max)
         )
     }
 }
@@ -51,7 +54,7 @@ mod tests {
         let timing = Timing::from_times(times).unwrap();
         assert_eq!(
             timing.to_json(),
-            r#"{ "p50_ms": 100.000, "p99_ms": 198.000 }"#
+            r#"{ "p50_ms": 100.000, "p99_ms": 198.000, "max_ms": 200.000 }"#
         );
         assert_eq!(Timing::from_times(vec![]), None);
     }

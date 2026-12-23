@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::folded::Folded;
 use crate::sample::{ProcessKey, RawAdapter, RawCore, RawDisk, RawProcess, RawSample};
 use crate::snapshot::{Change, DiskRate, NetworkRate, ProcessRow, Snapshot, SystemRow};
 use crate::tree::find_parents;
@@ -42,9 +44,17 @@ impl Differ {
         for (position, process) in sample.processes.iter().enumerate() {
             let known = self.index.get(&process.key).copied();
             let before = known.and_then(|index| self.previous.processes.get(index));
-            let mut row = process_row(process, before, elapsed, cores);
+            let old = known.and_then(|index| self.rows.get(index));
+            let same = |old: &&ProcessRow| {
+                old.name == process.name && old.image_path == process.image_path
+            };
+            let folded = match old.filter(same) {
+                Some(old) => old.folded.clone(),
+                None => Folded::new(&process.name, process.image_path.as_deref()).into(),
+            };
+            let mut row = process_row(process, folded, before, elapsed, cores);
             row.parent = parents.get(&process.key).copied();
-            match known.and_then(|index| self.rows.get(index)) {
+            match old {
                 None => change.added.push(row.key),
                 Some(old) if *old != row => change.changed.push(row.key),
                 Some(_) => {}
@@ -109,17 +119,20 @@ impl Differ {
 
 fn process_row(
     now: &RawProcess,
+    folded: Arc<Folded>,
     before: Option<&RawProcess>,
     elapsed: Option<Duration>,
     cores: usize,
 ) -> ProcessRow {
     let compared = before.zip(elapsed);
+    let has_load = cores > 0 && now.key.pid != 0;
     ProcessRow {
         key: now.key,
         parent: None,
         name: now.name.clone(),
         image_path: now.image_path.clone(),
-        cpu_percent: compared.filter(|_| cores > 0).map(|(before, elapsed)| {
+        folded,
+        cpu_percent: compared.filter(|_| has_load).map(|(before, elapsed)| {
             let available = elapsed.as_nanos() as u64 / 100 * cores as u64;
             percent(now.cpu_time.saturating_sub(before.cpu_time), available)
         }),
@@ -436,6 +449,37 @@ mod tests {
         let system = last([sample(1, vec![process(0, 0)]), after]).system;
         assert_eq!(system.cpu_percent, Some(6.25));
         assert_eq!(system.core_percent, [25.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn idle_process_has_no_cpu() {
+        let mut idle = process(0, 0);
+        idle.cpu_time = 3 * SECOND;
+        let snapshot = last([sample(1, vec![process(0, 0)]), sample(2, vec![idle])]);
+        assert_eq!(snapshot.processes[0].cpu_percent, None);
+        assert_eq!(snapshot.processes[0].io_per_sec, Some(0));
+    }
+
+    #[test]
+    fn keeps_folded_text_between_snapshots() {
+        let mut differ = Differ::new();
+        let first = differ.advance(&mut sample(1, vec![process(4, 1)]));
+        let second = differ.advance(&mut sample(2, vec![process(8, 1), process(4, 1)]));
+        assert!(Arc::ptr_eq(
+            &first.processes[0].folded,
+            &second.processes[1].folded
+        ));
+    }
+
+    #[test]
+    fn folds_again_when_path_becomes_known() {
+        let mut known = process(4, 1);
+        known.image_path = Some(OsStr::new(r"C:\A.exe").into());
+        let mut differ = Differ::new();
+        let first = differ.advance(&mut sample(1, vec![process(4, 1)]));
+        assert_eq!(&*first.processes[0].folded.app, "a.exe");
+        let second = differ.advance(&mut sample(2, vec![known]));
+        assert_eq!(&*second.processes[0].folded.app, r"c:\a.exe");
     }
 
     #[test]

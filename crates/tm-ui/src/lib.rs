@@ -1,0 +1,33 @@
+//! The window of the task manager. It never asks Windows for numbers: [`Services`] does.
+
+#![forbid(unsafe_code)]
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod control;
+#[cfg(windows)]
+mod details;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod format;
+#[cfg(windows)]
+mod input;
+#[cfg(windows)]
+mod list;
+#[cfg(all(windows, feature = "measure"))]
+mod measure;
+#[cfg(windows)]
+mod overview;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod scrollbar;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod table;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod text;
+#[cfg(windows)]
+mod theme;
+
+#[cfg(windows)]
+pub use app::{Services, UiError, run};
+#[cfg(all(windows, feature = "measure"))]
+pub use measure::{Measured, run_measured};

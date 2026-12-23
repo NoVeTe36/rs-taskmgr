@@ -12,7 +12,7 @@ concurrency:
 jobs:
   check:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -21,6 +21,28 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - run: cargo build --locked --release
+      - run: |
+          New-Item -ItemType Directory out
+          Copy-Item target/release/rs-taskmgr.exe, target/release/tm-bench.exe out
+        shell: pwsh
+      - run: ci/smoke.ps1 -Exe target/release/rs-taskmgr.exe -Out out
+        shell: pwsh
+      # The feature that measures the window. A second program: the first one stays as people get it.
+      - run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo clippy --locked --all-targets --features tm-app/measure -- -D warnings
+          cargo build --locked --release -p tm-app --features measure
+          Copy-Item target/release/rs-taskmgr.exe out/rs-taskmgr-measure.exe
+          # Shows that measuring works. The numbers of this machine mean nothing.
+          ci/measure.ps1 -Bin out -Out out/measured -LongSeconds 10 -ShortSeconds 5 -Runs 3
+        shell: pwsh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rs-taskmgr
+          path: out
+          retention-days: 7
 
   dependencies:
     runs-on: ubuntu-latest
@@ -35,3 +57,7 @@ jobs:
       - run: |
           tree=$(cargo tree --locked --target all --prefix none -p tm-core -p tm-collector)
           if grep '^windows' <<< "$tree"; then exit 1; fi
+      # The window must not call Windows by itself: tm-app hands it what it needs.
+      - run: |
+          tree=$(cargo tree --locked --target x86_64-pc-windows-msvc --prefix none -p tm-ui)
+          if grep '^tm-win' <<< "$tree"; then exit 1; fi

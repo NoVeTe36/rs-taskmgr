@@ -1,0 +1,424 @@
+use std::cell::RefCell;
+use std::error::Error;
+use std::io;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_channel::Receiver;
+use gpui::{
+    App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, Render, Role,
+    Subscription, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
+    WindowOptions, WindowVisibility, actions, div, prelude::*, px, size,
+};
+use tm_collector::{Collector, OpenSource, Pace, ProcessDetails, SourceError};
+
+use crate::control::button;
+use crate::details::Answer;
+use crate::input::{self, Changed, TextInput};
+use crate::list::{self, Grab};
+use crate::overview;
+use crate::table::{Layout, Table};
+use crate::text;
+use crate::theme::Theme;
+
+/// How often the user wants new numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rhythm {
+    Second,
+    TwoSeconds,
+    Paused,
+}
+
+impl Rhythm {
+    fn pace(self) -> Pace {
+        match self {
+            Self::Second => Pace::Every(Duration::from_secs(1)),
+            Self::TwoSeconds => Pace::Every(Duration::from_secs(2)),
+            Self::Paused => Pace::Paused,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Second => text::EVERY_SECOND,
+            Self::TwoSeconds => text::EVERY_TWO_SECONDS,
+            Self::Paused => text::PAUSED,
+        }
+    }
+}
+
+const FIRST_RHYTHM: Rhythm = Rhythm::TwoSeconds;
+/// So many rests without a new snapshot mean that the source is stuck.
+const PATIENT_RESTS: u32 = 3;
+
+actions!(
+    app,
+    [NextControl, PreviousControl, GoToFilter, GoToList, Escape]
+);
+
+fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", NextControl, None),
+        KeyBinding::new("shift-tab", PreviousControl, None),
+        KeyBinding::new("ctrl-f", GoToFilter, None),
+        KeyBinding::new("escape", Escape, Some("TextInput")),
+        KeyBinding::new("enter", GoToList, Some("TextInput")),
+        KeyBinding::new("down", GoToList, Some("TextInput")),
+    ]);
+    input::bind_keys(cx);
+    list::bind_keys(cx);
+}
+
+/// What the window needs from the platform.
+pub struct Services {
+    pub open_source: OpenSource,
+    pub details: Arc<dyn ProcessDetails>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum UiError {
+    #[error("cannot open the window")]
+    Window(#[source] Box<dyn Error + Send + Sync>),
+    #[error("cannot start the sampling thread")]
+    Collector(#[source] io::Error),
+}
+
+/// Shows the window, and returns once it is closed.
+///
+/// # Errors
+///
+/// If the window or the sampling thread cannot be started.
+pub fn run(services: Services) -> Result<(), UiError> {
+    start(services, |_, _, _| ())
+}
+
+/// Calls `opened` once, with the new window.
+pub(crate) fn start(
+    services: Services,
+    opened: impl FnOnce(&Entity<TaskManager>, &mut Window, &mut App) + 'static,
+) -> Result<(), UiError> {
+    let details = services.details;
+    let feed =
+        Feed::start(services.open_source, FIRST_RHYTHM.pace()).map_err(UiError::Collector)?;
+
+    let failure = Rc::new(RefCell::new(None));
+    let failed = failure.clone();
+    gpui_platform::application().run(move |cx: &mut App| {
+        bind_keys(cx);
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1000.0), px(680.0)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(720.0), px(420.0))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(text::TITLE.into()),
+                ..TitlebarOptions::default()
+            }),
+            ..WindowOptions::default()
+        };
+        let opening = cx.open_window(options, |window, cx| {
+            let view = cx.new(|cx| TaskManager::new(feed, details, window, cx));
+            opened(&view, window, cx);
+            view
+        });
+        cx.spawn(async move |cx| {
+            if let Err(error) = opening.await {
+                *failed.borrow_mut() = Some(error.into());
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+    match failure.take() {
+        Some(error) => Err(UiError::Window(error)),
+        None => Ok(()),
+    }
+}
+
+/// Snapshots, and a signal for each new one.
+struct Feed {
+    collector: Collector,
+    wakes: Receiver<()>,
+}
+
+impl Feed {
+    fn start(open: OpenSource, pace: Pace) -> io::Result<Self> {
+        let (woken, wakes) = async_channel::bounded(1);
+        let notify = Box::new(move || {
+            // A wake that is still waiting to be read serves for this one too.
+            let _ = woken.try_send(());
+        });
+        let collector = Collector::start(open, pace, notify)?;
+        Ok(Self { collector, wakes })
+    }
+}
+
+pub(crate) struct TaskManager {
+    collector: Collector,
+    pub(crate) table: Table,
+    /// The number of the snapshot in `table`. 0 before the first.
+    shown: u64,
+    shown_at: Option<Instant>,
+    /// Why there is no newer snapshot, if there is a reason.
+    problem: Option<Arc<SourceError>>,
+    rhythm: Rhythm,
+    /// Minimised windows need no numbers.
+    visibility: WindowVisibility,
+    /// Age of the snapshot in seconds, once it is too old.
+    stale: Option<u64>,
+    /// Measures `stale`. Replaced, and so started again, by each snapshot.
+    aging: Task<()>,
+    pub(crate) details: Arc<dyn ProcessDetails>,
+    /// About the selected line, if that is a process.
+    pub(crate) answer: Option<Answer>,
+    filter: Entity<TextInput>,
+    pub(crate) scroll: UniformListScrollHandle,
+    pub(crate) list_focus: FocusHandle,
+    pub(crate) grab: Option<Grab>,
+    /// Ends with the view.
+    _listening: Task<()>,
+    _filtering: Subscription,
+    _appearance: Subscription,
+    _visibility: Subscription,
+}
+
+impl TaskManager {
+    fn new(
+        feed: Feed,
+        details: Arc<dyn ProcessDetails>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let Feed { collector, wakes } = feed;
+        let list_focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        window.focus(&list_focus, cx);
+        let filter = cx.new(|cx| TextInput::new(text::FILTER, cx));
+        let this = cx.weak_entity();
+        let listening = cx.spawn(async move |this, cx| {
+            while wakes.recv().await.is_ok() {
+                if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            collector,
+            table: Table::new(),
+            shown: 0,
+            shown_at: None,
+            details,
+            answer: None,
+            problem: None,
+            rhythm: FIRST_RHYTHM,
+            visibility: WindowVisibility::Visible,
+            stale: None,
+            aging: Task::ready(()),
+            _filtering: cx.subscribe(&filter, |this, filter, _: &Changed, cx| {
+                this.table.set_filter(&filter.read(cx).text());
+                cx.notify();
+            }),
+            filter,
+            scroll: UniformListScrollHandle::new(),
+            list_focus,
+            grab: None,
+            _listening: listening,
+            _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            _visibility: window.observe_window_visibility(move |visibility, _, cx| {
+                // Fails only when the view is gone.
+                let _ = this.update(cx, |this, cx| {
+                    this.visibility = visibility;
+                    this.apply_pace(cx);
+                });
+            }),
+        }
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some(latest) = self.collector.latest()
+            && latest.seq != self.shown
+        {
+            self.shown = latest.seq;
+            self.shown_at = Some(cx.background_executor().now());
+            self.stale = None;
+            self.table.show(latest);
+            self.watch_age(cx);
+        }
+        self.problem = self.collector.error();
+        cx.notify();
+    }
+
+    fn set_rhythm(&mut self, rhythm: Rhythm, cx: &mut Context<Self>) {
+        self.rhythm = rhythm;
+        self.apply_pace(cx);
+        cx.notify();
+    }
+
+    fn pace(&self) -> Pace {
+        if self.visibility.is_visible() {
+            self.rhythm.pace()
+        } else {
+            Pace::Paused
+        }
+    }
+
+    fn apply_pace(&mut self, cx: &mut Context<Self>) {
+        self.collector.set_pace(self.pace());
+        self.watch_age(cx);
+    }
+
+    /// Shows the age of the snapshot once it is too old. Nothing wakes up before that.
+    fn watch_age(&mut self, cx: &mut Context<Self>) {
+        if self.rhythm == Rhythm::Paused {
+            self.stale = None;
+        }
+        let (Pace::Every(rest), Some(since)) = (self.pace(), self.shown_at) else {
+            self.aging = Task::ready(());
+            return;
+        };
+        // A source that was already stuck gets no new time to prove itself.
+        let mut wait = if self.stale.is_some() {
+            Duration::ZERO
+        } else {
+            rest * PATIENT_RESTS
+        };
+        self.aging = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(wait).await;
+                wait = Duration::from_secs(1);
+                let age = cx.background_executor().now() - since;
+                let shown = this.update(cx, |this, cx| {
+                    this.stale = Some(age.as_secs());
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// What is wrong with the numbers in the table.
+    fn render_warning(&self, theme: Theme) -> Option<impl IntoElement + use<>> {
+        let problem = self.problem.as_deref().map(text::problem);
+        let warning: Vec<_> = problem
+            .into_iter()
+            .chain(self.stale.map(text::stale))
+            .collect();
+        (!warning.is_empty()).then(|| {
+            div()
+                .id("warning")
+                .debug_selector(|| "warning".into())
+                .role(Role::Status)
+                .aria_label(warning.join(" "))
+                .px_3()
+                .py_1()
+                .bg(theme.warning)
+                .child(warning.join(" "))
+        })
+    }
+
+    fn render_toolbar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let layouts = [Layout::Apps, Layout::Tree, Layout::Flat].map(|layout| {
+            let name = text::layout(layout);
+            let chosen = self.table.layout() == layout;
+            button(name, name, theme)
+                .debug_selector(|| format!("layout-{layout:?}"))
+                .aria_toggled(chosen.into())
+                .px_3()
+                .py_1()
+                .when(chosen, |button| button.bg(theme.selected))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.table.set_layout(layout);
+                    cx.notify();
+                }))
+                .child(name)
+        });
+        let rhythms = [Rhythm::Second, Rhythm::TwoSeconds, Rhythm::Paused].map(|rhythm| {
+            let name = rhythm.name();
+            let chosen = self.rhythm == rhythm;
+            button(name, name, theme)
+                .debug_selector(|| format!("rhythm-{rhythm:?}"))
+                .aria_toggled(chosen.into())
+                .px_3()
+                .py_1()
+                .when(chosen, |button| button.bg(theme.selected))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_rhythm(rhythm, cx)))
+                .child(name)
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .p_2()
+            .child(div().w(px(280.0)).child(self.filter.clone()))
+            .child(div().flex_1())
+            .children(rhythms)
+            .child(div().w(px(16.0)))
+            .children(layouts)
+    }
+}
+
+impl Render for TaskManager {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(window.appearance());
+        // Here, because everything that can change the selection ends in a new frame.
+        self.read_details(cx);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.background)
+            .text_color(theme.text)
+            .font_family("Segoe UI")
+            .text_size(px(14.0))
+            .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
+            .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|this, _: &GoToFilter, window, cx| {
+                window.focus(&this.filter.focus_handle(cx), cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoToList, window, cx| {
+                window.focus(&this.list_focus, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                let cleared = this
+                    .filter
+                    .update(cx, |filter, cx| filter.clear(window, cx));
+                if !cleared {
+                    window.focus(&this.list_focus, cx);
+                }
+            }))
+            .map(|view| match self.problem.as_deref() {
+                // Numbers that may be wrong are worse than none.
+                Some(problem @ SourceError::Unsupported { .. }) => {
+                    view.child(message(text::problem(problem)))
+                }
+                Some(problem) if self.shown == 0 => view.child(message(text::problem(problem))),
+                None if self.shown == 0 => view.child(message(text::LOADING.into())),
+                _ => view
+                    .child(overview::render(self.table.system(), theme))
+                    .child(self.render_toolbar(theme, cx))
+                    .children(self.render_warning(theme))
+                    .child(self.render_list(theme, cx))
+                    .child(self.render_details(theme)),
+            })
+    }
+}
+
+/// Shown in place of everything else.
+fn message(text: String) -> impl IntoElement {
+    div()
+        .id("message")
+        .debug_selector(|| "message".into())
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .p_4()
+        .child(text)
+}
+
+#[cfg(test)]
+mod tests;

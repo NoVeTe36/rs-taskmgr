@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
+use crate::folded::fold;
 use crate::sample::ProcessKey;
 use crate::snapshot::ProcessRow;
 
@@ -110,7 +111,7 @@ pub(crate) struct Filter(String);
 
 impl Filter {
     pub(crate) fn new(text: &str) -> Self {
-        Self(text.trim().to_lowercase())
+        Self(fold(text.trim()))
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -119,7 +120,7 @@ impl Filter {
 
     pub(crate) fn matches(&self, row: &ProcessRow) -> bool {
         self.is_empty()
-            || row.name.to_string_lossy().to_lowercase().contains(&self.0)
+            || row.folded.name.contains(&self.0)
             || (self.0.bytes().all(|byte| byte.is_ascii_digit())
                 && row.key.pid.to_string().starts_with(&self.0))
     }
@@ -127,16 +128,12 @@ impl Filter {
 
 /// A cell to sort by.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Value {
+pub(crate) enum Value<'a> {
     Number(u64),
-    Text(String),
+    Text(&'a str),
 }
 
-impl Value {
-    pub(crate) fn text(text: &std::ffi::OsStr) -> Self {
-        Self::Text(text.to_string_lossy().to_lowercase())
-    }
-
+impl Value<'_> {
     /// The bits of floats that are not negative are in the same order as the floats.
     pub(crate) fn percent(percent: f32) -> Self {
         Self::Number(percent.to_bits().into())
@@ -144,9 +141,9 @@ impl Value {
 }
 
 /// Something to put in order: its value, its key for ties, and its index.
-pub(crate) type Entry = (Option<Value>, ProcessKey, usize);
+pub(crate) type Entry<'a> = (Option<Value<'a>>, ProcessKey, usize);
 
-pub(crate) fn sort_entries(mut entries: Vec<Entry>, descending: bool) -> Vec<usize> {
+pub(crate) fn sort_entries(mut entries: Vec<Entry<'_>>, descending: bool) -> Vec<usize> {
     entries.sort_unstable_by(|(a, a_key, _), (b, b_key, _)| {
         let by_value = match (a, b) {
             (Some(a), Some(b)) if descending => b.cmp(a),
@@ -169,7 +166,7 @@ pub(crate) fn sort_rows(
         .map(|index| {
             let row = &rows[index];
             let value = match sort.column {
-                Column::Name => Some(Value::text(&row.name)),
+                Column::Name => Some(Value::Text(&row.folded.name)),
                 Column::Pid => Some(Value::Number(row.key.pid.into())),
                 Column::Cpu => row.cpu_percent.map(Value::percent),
                 Column::WorkingSet => Some(Value::Number(row.working_set)),
@@ -187,6 +184,7 @@ mod tests {
     use std::ffi::OsStr;
 
     use super::*;
+    use crate::folded::Folded;
 
     const CPU_DOWN: Sort = Sort {
         column: Column::Cpu,
@@ -199,6 +197,7 @@ mod tests {
             parent: None,
             name: OsStr::new(name).into(),
             image_path: None,
+            folded: Folded::new(OsStr::new(name), None).into(),
             cpu_percent: None,
             working_set: 0,
             private_bytes: 0,
@@ -233,6 +232,19 @@ mod tests {
         assert_eq!(arrange(&rows, "đồ", by(Column::Name)), [0]);
         assert_eq!(arrange(&rows, " Đồ ", by(Column::Name)), [0]);
         assert_eq!(arrange(&rows, "", by(Column::Name)).len(), 2);
+    }
+
+    #[test]
+    fn filter_matches_decomposed_vietnamese() {
+        let composed = "Ti\u{1ebf}ng.exe";
+        let decomposed = "Tie\u{302}\u{301}ng.exe";
+        for (name, typed) in [
+            (composed, "tie\u{302}\u{301}ng"),
+            (decomposed, "ti\u{1ebf}ng"),
+        ] {
+            let rows = [row(4, name)];
+            assert_eq!(arrange(&rows, typed, by(Column::Name)), [0], "{typed:?}");
+        }
     }
 
     #[test]

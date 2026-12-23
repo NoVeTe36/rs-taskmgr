@@ -13,6 +13,9 @@ pub trait SystemSource: Send {
     fn sample(&mut self, sample: &mut RawSample) -> Result<(), SourceError>;
 }
 
+/// Makes the source. Runs on the sampling thread, because opening can take a while too.
+pub type OpenSource = Box<dyn FnOnce() -> Result<Box<dyn SystemSource>, SourceError> + Send>;
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SourceError {
     /// This version of Windows does not work the way the source needs.
@@ -20,6 +23,9 @@ pub enum SourceError {
     Unsupported { reason: String },
     #[error("{call} failed with code 0x{code:08X}")]
     Windows { call: &'static str, code: i32 },
+    /// A bug ended the sampling thread. There will be no more samples.
+    #[error("the sampling thread stopped unexpectedly")]
+    Stopped,
 }
 
 /// What is read about one process only when somebody asks.

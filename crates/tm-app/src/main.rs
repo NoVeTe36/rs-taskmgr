@@ -1,0 +1,48 @@
+//! Hands the window what it needs from Windows.
+#![forbid(unsafe_code)]
+// A release build has no console window; a debug build keeps one for its messages.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(all(windows, feature = "measure"))]
+mod measure;
+
+use std::process::ExitCode;
+
+#[cfg(windows)]
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tm_win::show_error(
+                "rs-taskmgr",
+                &format!("Không mở được rs-taskmgr.\n\n{error:#}"),
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(windows)]
+fn run() -> anyhow::Result<()> {
+    use std::sync::Arc;
+
+    use tm_ui::Services;
+    use tm_win::{WindowsDetails, WindowsSource};
+
+    let services = Services {
+        open_source: Box::new(|| Ok(Box::new(WindowsSource::new()?))),
+        details: Arc::new(WindowsDetails),
+    };
+    #[cfg(feature = "measure")]
+    if let Some(options) = measure::Options::from_args()? {
+        return options.run(services);
+    }
+    tm_ui::run(services)?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() -> ExitCode {
+    eprintln!("rs-taskmgr: Windows only");
+    ExitCode::FAILURE
+}

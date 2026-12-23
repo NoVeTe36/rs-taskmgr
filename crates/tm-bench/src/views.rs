@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 
-use tm_core::{Column, ProcessKey, ProcessRow, Sort, arrange, arrange_tree, group_by_app};
+use tm_core::{Column, Folded, ProcessKey, ProcessRow, Sort, arrange, arrange_tree, group_by_app};
 
 use crate::timing::Timing;
 
@@ -72,6 +72,7 @@ fn rows(count: u32) -> Vec<ProcessRow> {
                 created: number.into(),
             },
             parent,
+            folded: Folded::new(&name, Some(&path)).into(),
             name: name.into(),
             image_path: Some(path.into()),
             cpu_percent: Some(random.below(1000) as f32 / 10.0),
