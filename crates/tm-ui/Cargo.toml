@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# For measurements only: see `measure.rs`.
+measure = []
+
 [dependencies]
 tm-collector = { path = "../tm-collector" }
 tm-core = { path = "../tm-core" }

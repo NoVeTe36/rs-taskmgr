@@ -9,8 +9,14 @@ publish.workspace = true
 name = "rs-taskmgr"
 path = "src/main.rs"
 
+[features]
+# Adds --measure, --autoscroll and --stall-source. Never in the program that people use.
+measure = ["tm-ui/measure", "dep:tm-collector", "dep:tm-core"]
+
 [target.'cfg(windows)'.dependencies]
 anyhow.workspace = true
+tm-collector = { path = "../tm-collector", optional = true }
+tm-core = { path = "../tm-core", optional = true }
 tm-ui = { path = "../tm-ui" }
 tm-win = { path = "../tm-win" }
 

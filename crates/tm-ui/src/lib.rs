@@ -14,6 +14,8 @@ mod format;
 mod input;
 #[cfg(windows)]
 mod list;
+#[cfg(all(windows, feature = "measure"))]
+mod measure;
 #[cfg(windows)]
 mod overview;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -27,3 +29,5 @@ mod theme;
 
 #[cfg(windows)]
 pub use app::{Services, UiError, run};
+#[cfg(all(windows, feature = "measure"))]
+pub use measure::{Measured, run_measured};

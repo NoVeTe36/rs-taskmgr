@@ -90,6 +90,14 @@ pub enum UiError {
 ///
 /// If the window or the sampling thread cannot be started.
 pub fn run(services: Services) -> Result<(), UiError> {
+    start(services, |_, _, _| ())
+}
+
+/// Calls `opened` once, with the new window.
+pub(crate) fn start(
+    services: Services,
+    opened: impl FnOnce(&Entity<TaskManager>, &mut Window, &mut App) + 'static,
+) -> Result<(), UiError> {
     let details = services.details;
     let feed =
         Feed::start(services.open_source, FIRST_RHYTHM.pace()).map_err(UiError::Collector)?;
@@ -113,7 +121,9 @@ pub fn run(services: Services) -> Result<(), UiError> {
             ..WindowOptions::default()
         };
         let opening = cx.open_window(options, |window, cx| {
-            cx.new(|cx| TaskManager::new(feed, details, window, cx))
+            let view = cx.new(|cx| TaskManager::new(feed, details, window, cx));
+            opened(&view, window, cx);
+            view
         });
         cx.spawn(async move |cx| {
             if let Err(error) = opening.await {

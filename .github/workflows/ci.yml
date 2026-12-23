@@ -24,14 +24,21 @@ jobs:
       - run: cargo build --locked --release
       - run: ci/smoke.ps1 -Exe target/release/rs-taskmgr.exe -Out out
         shell: pwsh
+      # The feature that measures the window. A second program: the first one stays as people get it.
+      - run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Copy-Item target/release/rs-taskmgr.exe, target/release/tm-bench.exe out
+          cargo clippy --locked --all-targets --features tm-app/measure -- -D warnings
+          cargo build --locked --release -p tm-app --features measure
+          Copy-Item target/release/rs-taskmgr.exe out/rs-taskmgr-measure.exe
+          out/tm-bench.exe open --exe out/rs-taskmgr-measure.exe --runs 3
+          out/tm-bench.exe scroll --exe out/rs-taskmgr-measure.exe --seconds 5 --stall-source
+        shell: pwsh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: rs-taskmgr
-          path: |
-            target/release/rs-taskmgr.exe
-            target/release/tm-bench.exe
-            out
+          path: out
           retention-days: 7
 
   dependencies:

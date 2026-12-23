@@ -3,6 +3,9 @@
 // A release build has no console window; a debug build keeps one for its messages.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(all(windows, feature = "measure"))]
+mod measure;
+
 use std::process::ExitCode;
 
 #[cfg(windows)]
@@ -26,10 +29,15 @@ fn run() -> anyhow::Result<()> {
     use tm_ui::Services;
     use tm_win::{WindowsDetails, WindowsSource};
 
-    tm_ui::run(Services {
+    let services = Services {
         open_source: Box::new(|| Ok(Box::new(WindowsSource::new()?))),
         details: Arc::new(WindowsDetails),
-    })?;
+    };
+    #[cfg(feature = "measure")]
+    if let Some(options) = measure::Options::from_args()? {
+        return options.run(services);
+    }
+    tm_ui::run(services)?;
     Ok(())
 }
 
