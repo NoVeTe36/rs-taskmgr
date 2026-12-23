@@ -37,6 +37,8 @@ pub fn layout(layout: Layout) -> &'static str {
 pub const CPU: &str = "CPU";
 pub const MEMORY: &str = "RAM";
 pub const DISK: &str = "Đĩa";
+pub const READ: &str = "đọc";
+pub const WRITTEN: &str = "ghi";
 pub const NETWORK: &str = "Mạng";
 pub const EVERY_SECOND: &str = "1 giây";
 pub const EVERY_TWO_SECONDS: &str = "2 giây";

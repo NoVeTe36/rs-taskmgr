@@ -3,7 +3,7 @@ use std::error::Error;
 use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use gpui::{
@@ -163,6 +163,7 @@ pub(crate) struct TaskManager {
     pub(crate) table: Table,
     /// The number of the snapshot in `table`. 0 before the first.
     shown: u64,
+    shown_at: Option<Instant>,
     /// Why there is no newer snapshot, if there is a reason.
     problem: Option<Arc<SourceError>>,
     rhythm: Rhythm,
@@ -209,6 +210,7 @@ impl TaskManager {
             collector,
             table: Table::new(),
             shown: 0,
+            shown_at: None,
             details,
             answer: None,
             problem: None,
@@ -241,6 +243,8 @@ impl TaskManager {
             && latest.seq != self.shown
         {
             self.shown = latest.seq;
+            self.shown_at = Some(cx.background_executor().now());
+            self.stale = None;
             self.table.show(latest);
             self.watch_age(cx);
         }
@@ -267,28 +271,35 @@ impl TaskManager {
         self.watch_age(cx);
     }
 
-    /// Counts the seconds from now on. Nothing wakes up before the numbers really are too old.
+    /// Shows the age of the snapshot once it is too old. Nothing wakes up before that.
     fn watch_age(&mut self, cx: &mut Context<Self>) {
-        self.stale = None;
-        self.aging = match self.pace() {
-            Pace::Paused => Task::ready(()),
-            Pace::Every(rest) => cx.spawn(async move |this, cx| {
-                let mut wait = rest * PATIENT_RESTS;
-                let mut age = Duration::ZERO;
-                loop {
-                    cx.background_executor().timer(wait).await;
-                    age += wait;
-                    wait = Duration::from_secs(1);
-                    let shown = this.update(cx, |this, cx| {
-                        this.stale = Some(age.as_secs());
-                        cx.notify();
-                    });
-                    if shown.is_err() {
-                        return;
-                    }
-                }
-            }),
+        if self.rhythm == Rhythm::Paused {
+            self.stale = None;
+        }
+        let (Pace::Every(rest), Some(since)) = (self.pace(), self.shown_at) else {
+            self.aging = Task::ready(());
+            return;
         };
+        // A source that was already stuck gets no new time to prove itself.
+        let mut wait = if self.stale.is_some() {
+            Duration::ZERO
+        } else {
+            rest * PATIENT_RESTS
+        };
+        self.aging = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(wait).await;
+                wait = Duration::from_secs(1);
+                let age = cx.background_executor().now() - since;
+                let shown = this.update(cx, |this, cx| {
+                    this.stale = Some(age.as_secs());
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+        });
     }
 
     /// What is wrong with the numbers in the table.

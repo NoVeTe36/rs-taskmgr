@@ -2,11 +2,12 @@ use std::ffi::OsStr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
-use std::time::Instant;
 
 use gpui::{Entity, Modifiers, MouseButton, ScrollStrategy, TestAppContext, VisualTestContext};
 use tm_collector::{Details, DetailsError, SourceError, SystemSource};
-use tm_core::{Column, ProcessKey, RawProcess, RawSample};
+use tm_core::{
+    Column, DiskRate, Memory, NetworkRate, ProcessKey, RawProcess, RawSample, Snapshot, SystemRow,
+};
 
 use super::*;
 use crate::table::{Item, Layout};
@@ -444,6 +445,75 @@ fn says_how_old_the_numbers_are(cx: &mut TestAppContext) {
     assert_eq!(stale(&test), None);
     assert!(test.cx.debug_bounds("warning").is_none());
     drop(hang);
+}
+
+#[gpui::test]
+fn age_goes_on_while_the_window_is_hidden(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    let processes = test.world.processes.clone();
+    let hang = processes.lock().unwrap();
+    advance(&mut test, Duration::from_secs(300));
+    assert_eq!(stale(&test), Some(300));
+    test.cx.simulate_visibility_change(WindowVisibility::Hidden);
+    advance(&mut test, Duration::from_secs(60));
+    test.cx
+        .simulate_visibility_change(WindowVisibility::Visible);
+    test.cx.run_until_parked();
+    assert_eq!(stale(&test), Some(360));
+
+    test.click("rhythm-Paused");
+    advance(&mut test, Duration::from_secs(40));
+    assert_eq!(stale(&test), None);
+    // After a pause, the source gets as long as after any other snapshot.
+    test.click("rhythm-Second");
+    advance(&mut test, Duration::from_secs(2));
+    assert_eq!(stale(&test), None);
+    advance(&mut test, Duration::from_secs(1));
+    assert_eq!(stale(&test), Some(403));
+    drop(hang);
+}
+
+#[gpui::test]
+fn overview_keeps_its_height(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.click("rhythm-Paused");
+    for cores in [8, 16, 32, 64] {
+        for width in [720.0, 800.0, 900.0, 1000.0, 1400.0] {
+            test.cx.simulate_resize(size(px(width), px(680.0)));
+            let heights = [0, 20 << 10, 99 << 20, 5 << 30].map(|rate| {
+                let snapshot = Snapshot {
+                    system: SystemRow {
+                        cpu_percent: Some(if rate == 0 { 0.0 } else { 100.0 }),
+                        core_percent: vec![50.0; cores],
+                        memory: Some(Memory {
+                            total: 128 << 30,
+                            available: if rate == 0 { 128 << 30 } else { 1 << 30 },
+                            commit_used: 0,
+                            commit_limit: 0,
+                        }),
+                        disks: Some(vec![DiskRate {
+                            id: 0,
+                            read_per_sec: rate,
+                            write_per_sec: rate,
+                            busy_percent: 0.0,
+                        }]),
+                        network: Some(NetworkRate {
+                            received_per_sec: rate,
+                            sent_per_sec: rate,
+                        }),
+                    },
+                    ..Snapshot::default()
+                };
+                test.view.update(test.cx, |view, cx| {
+                    view.table.show(Arc::new(snapshot));
+                    cx.notify();
+                });
+                test.cx.run_until_parked();
+                test.cx.debug_bounds("overview").unwrap().size.height
+            });
+            assert_eq!(heights, [heights[0]; 4], "{cores} processors, {width} px");
+        }
+    }
 }
 
 #[gpui::test]

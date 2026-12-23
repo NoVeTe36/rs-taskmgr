@@ -5,6 +5,10 @@ use crate::format::Overview;
 use crate::text;
 use crate::theme::Theme;
 
+/// Enough for `100,0%`, `1023,99 GB / 1024,00 GB` and `1023 MB/s`.
+const PERCENT_WIDTH: f32 = 48.0;
+const MEMORY_WIDTH: f32 = 170.0;
+const RATE_WIDTH: f32 = 76.0;
 const CORE_WIDTH: f32 = 6.0;
 const CORE_GAP: f32 = 2.0;
 /// Processors after this many continue in a second row.
@@ -19,19 +23,33 @@ pub fn render(system: &SystemRow, theme: Theme) -> impl IntoElement + use<> {
         received,
         sent,
     } = Overview::of(system);
-    let part = |name: &'static str, value: String| {
+    // Fixed widths: if the strip wrapped because a number grew, the table would move under the
+    // pointer.
+    let part = |name: &'static str, values: Vec<(&'static str, String, f32)>| {
+        let spoken: Vec<_> = values
+            .iter()
+            .map(|(what, value, _)| format!("{what} {value}"))
+            .collect();
         div()
             .id(name)
             .role(Role::Label)
-            .aria_label(format!("{name} {value}"))
+            .aria_label(format!("{name} {}", spoken.join(", ")))
             .flex()
             .flex_none()
             .gap_2()
             .child(div().text_color(theme.muted).child(name))
-            .child(value)
+            .children(values.into_iter().map(|(what, value, width)| {
+                div()
+                    .flex()
+                    .gap_1()
+                    .whitespace_nowrap()
+                    .child(what)
+                    .child(div().w(px(width)).flex_none().child(value))
+            }))
     };
     div()
         .id("overview")
+        .debug_selector(|| "overview".into())
         .flex()
         .flex_none()
         .flex_wrap()
@@ -47,13 +65,21 @@ pub fn render(system: &SystemRow, theme: Theme) -> impl IntoElement + use<> {
                 .flex()
                 .items_center()
                 .gap_3()
-                // Wide enough for 100%, so that the bars stay where they are.
-                .child(part(text::CPU, cpu).min_w(px(84.0)))
+                .child(part(text::CPU, vec![("", cpu, PERCENT_WIDTH)]))
                 .child(render_cores(&system.core_percent, theme)),
         )
-        .child(part(text::MEMORY, memory))
-        .child(part(text::DISK, format!("↑ {disk_read}  ↓ {disk_write}")))
-        .child(part(text::NETWORK, format!("↓ {received}  ↑ {sent}")))
+        .child(part(text::MEMORY, vec![("", memory, MEMORY_WIDTH)]))
+        .child(part(
+            text::DISK,
+            vec![
+                (text::READ, disk_read, RATE_WIDTH),
+                (text::WRITTEN, disk_write, RATE_WIDTH),
+            ],
+        ))
+        .child(part(
+            text::NETWORK,
+            vec![("↓", received, RATE_WIDTH), ("↑", sent, RATE_WIDTH)],
+        ))
 }
 
 fn render_cores(percents: &[f32], theme: Theme) -> impl IntoElement + use<> {
