@@ -10,6 +10,7 @@ mod folded;
 mod group;
 mod sample;
 mod snapshot;
+mod targets;
 mod tree;
 mod view;
 
@@ -20,5 +21,6 @@ pub use sample::{
     Memory, ProcessKey, RawAdapter, RawCore, RawDisk, RawProcess, RawSample, RawSystem,
 };
 pub use snapshot::{Change, DiskRate, NetworkRate, ProcessRow, Snapshot, SystemRow};
+pub use targets::{Target, targets};
 pub use tree::find_parents;
 pub use view::{Column, Sort, TreeRow, arrange, arrange_tree};
