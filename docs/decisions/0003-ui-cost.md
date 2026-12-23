@@ -49,8 +49,8 @@ numbers of one machine cannot be compared with those of the owner's PC, only wit
   goals above, met or missed, are not decided. `tm-bench watch` now counts cycles too, for each thread.
 - **CPU while minimised comes from GPUI.** Our threads (`collector`, `icons`) used nothing. All of it was GPUI's
   `VSyncProvider` thread, which invalidates every window at each refresh of the screen, seen or not, and the main
-  thread, which answers. It does the same for a paused window. The cost grows with the refresh rate, so it is
-  higher at the 144 Hz of the owner's PC.
+  thread, which answers. It does the same for a paused window. The cost should grow with the refresh rate,
+  which is 144 Hz on the owner's PC.
 - **A change in GPUI helps.** With a trial copy of `gpui_platform_windows` (branch `try-idle-vsync`) whose thread
   wakes up 10 times a second while no window can be seen, a minimised window used 0.176 % of one core instead of
   0.748 %. These were two machines; paused, where the trial changes nothing, the second one was about a quarter
