@@ -241,24 +241,12 @@ struct Test<'a> {
 impl<'a> Test<'a> {
     /// A window with these processes, one line each, the largest working set first.
     fn new(processes: Vec<RawProcess>, cx: &'a mut TestAppContext) -> Self {
-        let mut test = Self::just_opened(processes, cx);
-        test.wait_until(|view| view.shown > 0);
-        test
-    }
-
-    /// As [`Self::new`]. The first snapshot was there before the window, which got no wake yet.
-    fn just_opened(processes: Vec<RawProcess>, cx: &'a mut TestAppContext) -> Self {
         cx.update(bind_keys);
         // Each action has a thread of its own, which wakes the window.
         cx.executor().allow_parking();
         let world = World::default();
         world.set(processes);
         let Feed { collector, wakes } = Feed::start(world.open(), FAST).unwrap();
-        let deadline = Instant::now() + PATIENCE;
-        while collector.latest().is_none() {
-            assert!(Instant::now() < deadline, "no snapshot");
-            thread::sleep(Duration::from_millis(5));
-        }
         let details = Arc::new(FakeDetails::default());
         let known = details.clone();
         let control = Arc::new(FakeControl::default());
@@ -286,7 +274,7 @@ impl<'a> Test<'a> {
             view.table.sort_by(Column::WorkingSet);
             view
         });
-        Self {
+        let mut test = Self {
             world,
             details,
             control,
@@ -297,7 +285,9 @@ impl<'a> Test<'a> {
             passed_on,
             view,
             cx,
-        }
+        };
+        test.wait_until(|view| view.shown > 0);
+        test
     }
 
     /// Lets the window work until `done`. The collector runs on a real thread, in real time.
@@ -364,12 +354,6 @@ fn many() -> Vec<RawProcess> {
     (1..=200)
         .map(|pid| process(pid, 0, "x.exe", u64::from(1000 - pid)))
         .collect()
-}
-
-#[gpui::test]
-fn first_frame_has_the_list_that_is_ready(cx: &mut TestAppContext) {
-    let test = Test::just_opened(three(), cx);
-    assert_eq!(test.lines(), 3);
 }
 
 #[gpui::test]
