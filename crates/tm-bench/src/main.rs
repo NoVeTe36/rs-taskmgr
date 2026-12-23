@@ -9,7 +9,7 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use tm_bench::open;
+use tm_bench::open::{self, Starts};
 use tm_bench::snapshot::Options;
 use tm_bench::timing::Timing;
 
@@ -59,7 +59,9 @@ fn run() -> Result<()> {
         }
         ["open", "--exe", _, "--runs", runs] => {
             let runs = runs.parse().context("--runs is not a whole number")?;
-            let timing = open::time_to_list(runs, |out| start_window(&args[2], &[], out))?;
+            let starts = Starts::run(runs, |out| start_window(&args[2], &[], out))?;
+            let timing = starts.time_to_list().context("--runs must be at least 1")?;
+            print!("{}", starts.to_text());
             println!("{{ \"runs\": {runs}, \"open\": {} }}", timing.to_json());
             Ok(())
         }
@@ -96,20 +98,29 @@ fn start_window(exe: &OsStr, options: &[&str], out: &Path) -> Result<()> {
 fn watch(pid: u32, seconds: u64, out: &Path) -> Result<()> {
     use std::time::Instant;
 
-    use tm_bench::process::Process;
-    use tm_bench::report::{SAMPLE_WINDOW, WatchReport};
+    use tm_bench::process::{BenchError, Process, cycle_clock};
+    use tm_bench::report::{Cycles, SAMPLE_WINDOW, WatchReport};
 
     let process = Process::open(pid)?;
+    let cycles = || -> Result<Cycles, BenchError> {
+        Ok(Cycles {
+            clock: cycle_clock(),
+            process: process.cycles()?,
+            threads: process.threads()?,
+        })
+    };
+    let before = cycles()?;
     let end = Instant::now() + Duration::from_secs(seconds);
     let mut samples = Vec::new();
     while Instant::now() < end {
         samples.push(process.sample(SAMPLE_WINDOW)?);
     }
+    let after = cycles()?;
     let json = WatchReport::new(&samples)
         .context("--seconds must be at least 1")?
         .to_json();
     std::fs::write(out, &json).with_context(|| format!("cannot write {}", out.display()))?;
-    print!("{json}");
+    print!("{json}{}", before.to_json(&after));
     Ok(())
 }
 

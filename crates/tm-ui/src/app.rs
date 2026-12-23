@@ -129,7 +129,13 @@ pub(crate) fn start(
 
     let failure = Rc::new(RefCell::new(None));
     let failed = failure.clone();
-    gpui_platform::application().run(move |cx: &mut App| {
+    let application = gpui_platform::application();
+    #[cfg(feature = "measure")]
+    crate::measure::reached("platform");
+    application.run(move |cx: &mut App| {
+        // GPUI has its graphics device by now.
+        #[cfg(feature = "measure")]
+        crate::measure::reached("graphics");
         bind_keys(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
@@ -151,6 +157,8 @@ pub(crate) fn start(
                 view.elevation = elevation;
                 view
             });
+            #[cfg(feature = "measure")]
+            crate::measure::reached("window");
             opened(&view, window, cx);
             view
         });

@@ -12,6 +12,8 @@ use std::process::ExitCode;
 
 #[cfg(windows)]
 fn main() -> ExitCode {
+    #[cfg(feature = "measure")]
+    tm_ui::reached("main");
     if let Some(code) = elevated::run(&tm_win::WindowsControl::new()) {
         return code;
     }

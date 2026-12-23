@@ -1,21 +1,28 @@
 //! Reads another process's memory, CPU time and sockets through Win32. All FFI of this crate is here.
 
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, NO_ERROR, WAIT_OBJECT_0,
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, HLOCAL, LocalFree, NO_ERROR,
+    WAIT_OBJECT_0,
 };
 use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
     MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2};
 use windows::Win32::System::Threading::{
-    GetProcessHandleCount, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    GetProcessHandleCount, GetProcessTimes, GetThreadDescription, OpenProcess, OpenThread,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, THREAD_QUERY_LIMITED_INFORMATION,
+    WaitForSingleObject,
 };
+use windows::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
 
 use crate::report::Sample;
 
@@ -70,6 +77,42 @@ impl Process {
             handle,
             opened: Instant::now(),
         })
+    }
+
+    /// Processor cycles that the process has used in its whole life. Unlike the times of
+    /// `GetProcessTimes`, which can come in whole clock ticks, these are counted at each switch.
+    pub fn cycles(&self) -> Result<u64, BenchError> {
+        let mut cycles = 0;
+        // SAFETY: `handle` is open and `cycles` is a live u64.
+        unsafe { QueryProcessCycleTime(self.handle, &mut cycles) }
+            .map_err(self.error("QueryProcessCycleTime"))?;
+        Ok(cycles)
+    }
+
+    /// Name and used cycles of each thread that runs now, by thread id.
+    pub fn threads(&self) -> Result<BTreeMap<u32, (String, u64)>, BenchError> {
+        // SAFETY: takes no pointers; the handle returned is owned by `list`.
+        let list = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }
+            .map(Handle)
+            .map_err(self.error("CreateToolhelp32Snapshot"))?;
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..THREADENTRY32::default()
+        };
+        let mut threads = BTreeMap::new();
+        // SAFETY: `list` is an open snapshot, and `entry` is live and says its own size.
+        let mut found = unsafe { Thread32First(list.0, &mut entry) };
+        while found.is_ok() {
+            // A thread that has ended since the snapshot is left out.
+            if entry.th32OwnerProcessID == self.pid
+                && let Ok(thread) = read_thread(entry.th32ThreadID)
+            {
+                threads.insert(entry.th32ThreadID, thread);
+            }
+            // SAFETY: as above.
+            found = unsafe { Thread32Next(list.0, &mut entry) };
+        }
+        Ok(threads)
     }
 
     /// Measures CPU over `window`, then memory and sockets at its end.
@@ -196,6 +239,38 @@ impl Process {
             return Ok(owned as u32);
         }
     }
+}
+
+struct Handle(HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: the handle is owned by `self` and is closed only here. A failure leaves nothing to
+        // recover.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn read_thread(id: u32) -> windows::core::Result<(String, u64)> {
+    // SAFETY: takes no pointers; the handle returned is owned by `thread`.
+    let thread = Handle(unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, id) }?);
+    let mut cycles = 0;
+    // SAFETY: `thread` is open and `cycles` is a live u64.
+    unsafe { QueryThreadCycleTime(thread.0, &mut cycles) }?;
+    // SAFETY: `thread` is open.
+    let name = unsafe { GetThreadDescription(thread.0) }?;
+    // SAFETY: on success, `name` is a string that ends with a zero.
+    let text = unsafe { name.to_string() }.unwrap_or_default();
+    // SAFETY: GetThreadDescription allocates `name` with LocalAlloc, and nothing else frees it.
+    unsafe { LocalFree(Some(HLOCAL(name.0.cast()))) };
+    Ok((text, cycles))
+}
+
+/// The clock in which Windows counts the cycles of a process.
+#[must_use]
+pub fn cycle_clock() -> u64 {
+    // SAFETY: every x86-64 processor has this instruction, and it only reads a counter.
+    unsafe { std::arch::x86_64::_rdtsc() }
 }
 
 /// Opens process `pid` and samples it once.

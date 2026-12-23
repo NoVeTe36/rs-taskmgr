@@ -1,5 +1,6 @@
 //! What `watch` measured, summed up.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// Time between two samples of `watch`.
@@ -104,9 +105,67 @@ fn mean_cpu(first: &Sample, last: &Sample) -> f64 {
     100.0 * used.as_secs_f64() / elapsed.as_secs_f64()
 }
 
+/// Processor cycles used up to one moment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cycles {
+    /// What one processor could have used until then.
+    pub clock: u64,
+    pub process: u64,
+    /// Name and cycles, by thread id.
+    pub threads: BTreeMap<u32, (String, u64)>,
+}
+
+impl Cycles {
+    /// What was used from `self` to `later`, in percent of one core: the whole process, and then its
+    /// threads, the busiest one first.
+    pub fn to_json(&self, later: &Self) -> String {
+        let clock = later.clock.saturating_sub(self.clock).max(1) as f64;
+        let percent = |from: u64, to: u64| 100.0 * to.saturating_sub(from) as f64 / clock;
+        let mut threads: Vec<_> = later
+            .threads
+            .iter()
+            .map(|(id, (name, to))| {
+                // A thread that is new since then started at zero.
+                let from = self.threads.get(id).map_or(0, |(_, cycles)| *cycles);
+                (percent(from, *to), name)
+            })
+            .collect();
+        threads.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let threads: Vec<_> = threads
+            .iter()
+            .map(|(percent, name)| format!("[{name:?}, {percent:.3}]"))
+            .collect();
+        format!(
+            "{{ \"cycles_percent_of_one_core\": {:.3}, \"threads\": [{}] }}\n",
+            percent(self.process, later.process),
+            threads.join(", ")
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cycles_count_what_was_used_in_between() {
+        let thread = |name: &str, cycles| (name.to_owned(), cycles);
+        let before = Cycles {
+            clock: 1_000,
+            process: 500,
+            threads: BTreeMap::from([(1, thread("main", 400)), (2, thread("gone", 100))]),
+        };
+        let after = Cycles {
+            clock: 3_000,
+            process: 700,
+            threads: BTreeMap::from([(1, thread("main", 420)), (3, thread("new", 180))]),
+        };
+        assert_eq!(
+            before.to_json(&after),
+            "{ \"cycles_percent_of_one_core\": 10.000, \
+             \"threads\": [[\"new\", 9.000], [\"main\", 1.000]] }\n"
+        );
+    }
 
     fn sample(private_working_set: u64, cpu_percent: f64, sockets: u32) -> Sample {
         Sample {

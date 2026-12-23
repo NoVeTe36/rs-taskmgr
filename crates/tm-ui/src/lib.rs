@@ -42,4 +42,4 @@ pub use actions::{Answer, Elevation, Locate, MOST_ELEVATED, Verb};
 #[cfg(windows)]
 pub use app::{Services, UiError, run};
 #[cfg(all(windows, feature = "measure"))]
-pub use measure::{Measured, run_measured};
+pub use measure::{Measured, reached, run_measured};
