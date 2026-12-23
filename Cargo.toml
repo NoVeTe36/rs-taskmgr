@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -26,3 +27,6 @@ undocumented_unsafe_blocks = "deny"
 
 [profile.release]
 lto = "thin"
+
+[patch.crates-io]
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }

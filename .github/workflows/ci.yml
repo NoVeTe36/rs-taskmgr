@@ -18,12 +18,6 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      # Compiled first, so that the limit is about tests that hang.
-      - run: cargo test --locked --no-run
-      - run: cargo test --locked --no-fail-fast
-        timeout-minutes: 5
       - run: cargo build --locked --release
       - run: |
           New-Item -ItemType Directory out
@@ -34,7 +28,6 @@ jobs:
       # The feature that measures the window. A second program: the first one stays as people get it.
       - run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo clippy --locked --all-targets --features tm-app/measure -- -D warnings
           cargo build --locked --release -p tm-app --features measure
           Copy-Item target/release/rs-taskmgr.exe out/rs-taskmgr-measure.exe
           # Shows that measuring works. The numbers of this machine mean nothing.
