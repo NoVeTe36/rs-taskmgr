@@ -1,15 +1,19 @@
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 
 use gpui::{Entity, Modifiers, MouseButton, ScrollStrategy, TestAppContext, VisualTestContext};
-use tm_collector::{Details, DetailsError, SourceError, SystemSource};
+use tm_collector::{
+    Closing, ControlError, Details, DetailsError, Left, Priority, SourceError, SystemSource,
+};
 use tm_core::{
     Column, DiskRate, Memory, NetworkRate, ProcessKey, RawProcess, RawSample, Snapshot, SystemRow,
 };
 
 use super::*;
+use crate::actions::State;
 use crate::table::{Item, Layout};
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -86,11 +90,15 @@ fn process(pid: u32, parent_pid: u32, name: &str, working_set: u64) -> RawProces
     }
 }
 
-fn key(pid: u32) -> Item {
-    Item::Process(ProcessKey {
+fn item_key(pid: u32) -> ProcessKey {
+    ProcessKey {
         pid,
         created: pid.into(),
-    })
+    }
+}
+
+fn key(pid: u32) -> Item {
+    Item::Process(item_key(pid))
 }
 
 /// Knows one command line, or the error that a test has chosen.
@@ -113,9 +121,92 @@ impl ProcessDetails for FakeDetails {
     }
 }
 
+/// Remembers what it was told to do, and does it to nobody.
+#[derive(Default)]
+struct FakeControl {
+    calls: Mutex<Vec<(&'static str, u32)>>,
+    ended: Mutex<HashSet<u32>>,
+    /// Do not close when asked.
+    stubborn: Mutex<HashSet<u32>>,
+    without_window: Mutex<HashSet<u32>>,
+    refusals: Mutex<HashMap<u32, ControlError>>,
+    /// While a test holds this lock, every action hangs.
+    hang: Mutex<()>,
+}
+
+impl FakeControl {
+    fn called(&self, what: &'static str, key: ProcessKey) -> Result<(), ControlError> {
+        assert_eq!(key, item_key(key.pid), "another process with this id");
+        self.calls.lock().unwrap().push((what, key.pid));
+        drop(self.hang.lock().unwrap());
+        match self.refusals.lock().unwrap().get(&key.pid) {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+
+    fn calls(&self) -> Vec<(&'static str, u32)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl ProcessControl for FakeControl {
+    fn close(&self, key: ProcessKey) -> Result<Closing, ControlError> {
+        self.called("close", key)?;
+        if self.without_window.lock().unwrap().contains(&key.pid) {
+            return Ok(Closing::NoWindow);
+        }
+        if !self.stubborn.lock().unwrap().contains(&key.pid) {
+            self.ended.lock().unwrap().insert(key.pid);
+        }
+        Ok(Closing::Asked)
+    }
+
+    fn terminate(&self, key: ProcessKey) -> Result<(), ControlError> {
+        self.called("terminate", key)
+    }
+
+    fn terminate_tree(&self, root: ProcessKey, spared: &[u32]) -> Vec<Left> {
+        assert_eq!(spared, [std::process::id()]);
+        let error = self.called("terminate tree", root).err();
+        error
+            .map(|error| Left { key: root, error })
+            .into_iter()
+            .collect()
+    }
+
+    fn is_running(&self, key: ProcessKey) -> bool {
+        !self.ended.lock().unwrap().contains(&key.pid)
+    }
+
+    fn can_suspend(&self) -> bool {
+        true
+    }
+
+    fn suspend(&self, key: ProcessKey) -> Result<(), ControlError> {
+        self.called("suspend", key)
+    }
+
+    fn resume(&self, key: ProcessKey) -> Result<(), ControlError> {
+        self.called("resume", key)
+    }
+
+    fn priority(&self, _: ProcessKey) -> Result<Option<Priority>, ControlError> {
+        Ok(Some(Priority::BelowNormal))
+    }
+
+    fn set_priority(&self, key: ProcessKey, priority: Priority) -> Result<(), ControlError> {
+        assert_eq!(priority, Priority::High);
+        self.called("prioritise", key)
+    }
+}
+
 struct Test<'a> {
     world: World,
     details: Arc<FakeDetails>,
+    control: Arc<FakeControl>,
+    /// Files that were shown in their folder.
+    located: Arc<Mutex<Vec<String>>>,
     /// GPUI's test scheduler panics when another thread wakes it. So the wakes of the collector
     /// stop here, and [`Self::wait_until`] passes them on.
     wakes: Receiver<()>,
@@ -128,18 +219,28 @@ impl<'a> Test<'a> {
     /// A window with these processes, one line each, the largest working set first.
     fn new(processes: Vec<RawProcess>, cx: &'a mut TestAppContext) -> Self {
         cx.update(bind_keys);
+        // Each action has a thread of its own, which wakes the window.
+        cx.executor().allow_parking();
         let world = World::default();
         world.set(processes);
         let Feed { collector, wakes } = Feed::start(world.open(), FAST).unwrap();
         let details = Arc::new(FakeDetails::default());
         let known = details.clone();
+        let control = Arc::new(FakeControl::default());
+        let controlling = control.clone();
+        let located = Arc::new(Mutex::new(Vec::new()));
+        let files = located.clone();
+        let locate: Locate = Arc::new(move |path| {
+            files.lock().unwrap().push(path.to_string_lossy().into());
+            Ok(())
+        });
         let (passed_on, received) = async_channel::bounded(1);
         let feed = Feed {
             collector,
             wakes: received,
         };
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut view = TaskManager::new(feed, known, window, cx);
+            let mut view = TaskManager::new(feed, known, controlling, locate, window, cx);
             view.table.set_layout(Layout::Flat);
             view.table.sort_by(Column::WorkingSet);
             view
@@ -147,6 +248,8 @@ impl<'a> Test<'a> {
         let mut test = Self {
             world,
             details,
+            control,
+            located,
             wakes,
             passed_on,
             view,
@@ -663,4 +766,405 @@ fn snapshots_do_not_scroll_the_list(cx: &mut TestAppContext) {
     test.change(changed);
     assert!(test.cx.debug_bounds("row-150").is_some());
     assert_eq!(test.selected(), Some(key(1)));
+}
+
+/// Lets time pass for the window, and real time for the threads of actions.
+fn pass(test: &mut Test, time: Duration) {
+    let step = Duration::from_millis(500);
+    let mut left = time;
+    while !left.is_zero() {
+        advance(test, step.min(left));
+        left = left.saturating_sub(step);
+        thread::sleep(Duration::from_millis(30));
+        test.cx.run_until_parked();
+    }
+}
+
+fn state(view: &TaskManager) -> Option<&State> {
+    view.action.as_ref().map(|action| &action.state)
+}
+
+fn answer(test: &mut Test, keys: &'static str) {
+    test.cx.simulate_keystrokes(keys);
+    let last = keys.split(' ').next_back().unwrap();
+    test.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse(last).unwrap(),
+    });
+}
+
+/// An app of three processes and one of one, with a line each.
+fn apps(test: &mut Test) {
+    test.view.update(test.cx, |view, cx| {
+        view.table.set_layout(Layout::Apps);
+        cx.notify();
+    });
+    test.change(vec![
+        process(1, 0, "web.exe", 3001),
+        process(2, 1, "web.exe", 2000),
+        process(3, 1, "web.exe", 1000),
+        process(5, 1, "tool.exe", 10),
+    ]);
+}
+
+#[gpui::test]
+fn delete_closes_the_selected_app(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    apps(&mut test);
+    test.click("row-0");
+    test.cx.simulate_keystrokes("delete");
+    assert!(test.cx.debug_bounds("question").is_none());
+    test.wait_until(|view| state(view) == Some(&State::Running));
+    pass(&mut test, Duration::from_millis(500));
+    test.wait_until(|view| state(view) == Some(&State::Done));
+    assert_eq!(
+        test.control.calls(),
+        [("close", 1), ("close", 2), ("close", 3)]
+    );
+    // The good news goes away by itself.
+    pass(&mut test, Duration::from_secs(4));
+    assert!(test.cx.debug_bounds("action").is_none());
+}
+
+#[gpui::test]
+fn delete_in_the_filter_only_edits(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.click("row-0");
+    test.cx.simulate_keystrokes("ctrl-f");
+    test.cx.simulate_input("exe");
+    test.cx.simulate_keystrokes("home delete shift-delete");
+    test.wait_until(|view| view.action.is_none());
+    let text = test
+        .view
+        .read_with(test.cx, |view, cx| view.filter.read(cx).text());
+    assert_eq!(text, "xe");
+    assert_eq!(test.control.calls(), []);
+}
+
+#[gpui::test]
+fn confirmed_targets_do_not_change(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.click("row-0");
+    test.cx.simulate_keystrokes("shift-delete");
+    // Another process takes the place of the first one, and its id.
+    let mut turned = three();
+    turned[0].working_set = 1;
+    turned[1].working_set = 9000;
+    test.change(turned);
+    assert_eq!(test.control.calls(), []);
+    answer(&mut test, "enter");
+    test.wait_until(|view| state(view) == Some(&State::Done));
+    assert_eq!(test.control.calls(), [("terminate", 1)]);
+}
+
+#[gpui::test]
+fn escape_cancels_the_question(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    for no in ["escape", "tab enter", "right enter"] {
+        test.click("row-0");
+        test.cx.simulate_keystrokes("shift-delete");
+        assert!(test.cx.debug_bounds("question").is_some());
+        answer(&mut test, no);
+        assert!(test.cx.debug_bounds("question").is_none(), "{no}");
+        assert!(is_focused(&mut test, |view, _| view.list_focus.clone()));
+    }
+    assert_eq!(test.control.calls(), []);
+}
+
+#[gpui::test]
+fn question_keeps_keys_from_the_list(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.click("row-0");
+    test.cx
+        .simulate_keystrokes("shift-delete down delete ctrl-f");
+    assert!(test.cx.debug_bounds("question").is_some());
+    assert_eq!(test.selected(), Some(key(1)));
+    assert!(is_focused(&mut test, |view, _| view.question.yes.clone()));
+}
+
+#[gpui::test]
+fn held_enter_does_not_answer(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.click("row-0");
+    test.cx.simulate_keystrokes("shift-delete");
+    test.cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    test.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    assert!(test.cx.debug_bounds("question").is_some());
+}
+
+#[gpui::test]
+fn asks_to_force_after_three_seconds(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    apps(&mut test);
+    test.control.stubborn.lock().unwrap().extend([2, 3]);
+    test.click("row-0");
+    test.cx.simulate_keystrokes("delete");
+    thread::sleep(Duration::from_millis(100));
+    pass(&mut test, Duration::from_millis(2500));
+    assert!(test.cx.debug_bounds("force").is_none());
+    pass(&mut test, Duration::from_millis(500));
+    test.wait_until(|view| state(view) == Some(&State::StillOpen));
+    test.click("force");
+    answer(&mut test, "enter");
+    test.wait_until(|view| state(view) == Some(&State::Done));
+    // Only those that are left.
+    assert_eq!(
+        test.control.calls()[3..],
+        [("terminate", 2), ("terminate", 3)]
+    );
+}
+
+#[gpui::test]
+fn without_a_window_the_question_is_to_end_it(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.control.without_window.lock().unwrap().insert(1);
+    test.click("row-0");
+    test.cx.simulate_keystrokes("delete");
+    test.wait_until(|view| state(view) == Some(&State::Asking));
+    answer(&mut test, "enter");
+    test.wait_until(|view| state(view) == Some(&State::Done));
+    assert_eq!(test.control.calls(), [("close", 1), ("terminate", 1)]);
+}
+
+#[gpui::test]
+fn table_works_while_an_action_hangs(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    let control = test.control.clone();
+    let hang = control.hang.lock().unwrap();
+    test.click("row-0");
+    test.cx.simulate_keystrokes("delete");
+    test.wait_until(|_| !control.calls().is_empty());
+    test.cx.simulate_keystrokes("ctrl-f");
+    test.cx.simulate_input("c.");
+    assert_eq!(test.lines(), 1);
+    test.cx.simulate_keystrokes("down down");
+    assert_eq!(test.selected(), Some(key(3)));
+    // Another action does not wait for the first one.
+    test.cx.simulate_keystrokes("delete");
+    test.wait_until(|_| control.calls().len() == 2);
+    drop(hang);
+}
+
+#[gpui::test]
+fn reports_what_is_left(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    apps(&mut test);
+    let refusal = (2, ControlError::NeedsAdministrator);
+    test.control.refusals.lock().unwrap().extend([refusal]);
+    test.click("row-0");
+    test.cx.simulate_keystrokes("shift-delete");
+    answer(&mut test, "enter");
+    test.wait_until(|view| matches!(state(view), Some(State::Failed(_))));
+    assert_eq!(test.control.calls().len(), 3);
+    let message = test.view.read_with(test.cx, |view, _| {
+        view.action.as_ref().and_then(text::action).unwrap()
+    });
+    assert_eq!(
+        message,
+        "Buộc dừng web.exe: còn 1 trên 3 tiến trình chưa được. \
+         web.exe (2): cần quyền Administrator"
+    );
+    test.click("dismiss");
+    assert!(test.cx.debug_bounds("action").is_none());
+}
+
+#[gpui::test]
+fn only_the_chosen_process_of_an_app_is_touched(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    apps(&mut test);
+    test.click("arrow-0");
+    test.click("row-2");
+    test.cx.simulate_keystrokes("shift-delete");
+    answer(&mut test, "enter");
+    test.wait_until(|view| state(view) == Some(&State::Done));
+    assert_eq!(test.control.calls(), [("terminate", 2)]);
+}
+
+fn right_click(test: &mut Test, selector: &'static str) {
+    let position = test.center(selector);
+    let none = Modifiers::default();
+    test.cx
+        .simulate_mouse_down(position, MouseButton::Right, none);
+    test.cx
+        .simulate_mouse_up(position, MouseButton::Right, none);
+}
+
+/// Presses the entry of the open menu with this name.
+fn choose(test: &mut Test, name: &str) {
+    let position = test.view.read_with(test.cx, |view, _| {
+        let names = view.menu.as_ref().unwrap().names();
+        names.iter().position(|found| *found == name)
+    });
+    let Some(position) = position else {
+        panic!("the menu has no {name}");
+    };
+    let keys = vec!["down"; position + 1].join(" ");
+    test.cx.simulate_keystrokes(&keys);
+    test.cx.simulate_keystrokes("enter");
+    test.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn right_click_selects_then_opens_the_menu(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.click("row-0");
+    right_click(&mut test, "row-1");
+    assert_eq!(test.selected(), Some(key(2)));
+    let mut turned = three();
+    turned[0].working_set = 1;
+    test.change(turned);
+    choose(&mut test, "Buộc dừng");
+    // Releasing the key that chose the entry answers nothing.
+    test.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    assert!(test.cx.debug_bounds("question").is_some());
+    answer(&mut test, "enter");
+    test.wait_until(|view| state(view) == Some(&State::Done));
+    assert_eq!(test.control.calls(), [("terminate", 2)]);
+}
+
+#[gpui::test]
+fn menu_entry_works_with_the_mouse(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    right_click(&mut test, "row-1");
+    test.click("entry-0");
+    assert!(test.cx.debug_bounds("menu").is_none());
+    pass(&mut test, Duration::from_millis(500));
+    assert_eq!(test.control.calls(), [("close", 2)]);
+}
+
+#[gpui::test]
+fn press_beside_the_menu_only_closes_it(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    right_click(&mut test, "row-0");
+    test.click("header-Name");
+    assert!(test.cx.debug_bounds("menu").is_none());
+    let sort = test.view.read_with(test.cx, |view, _| view.table.sort());
+    assert_eq!(sort.column, Column::WorkingSet);
+    assert!(is_focused(&mut test, |view, _| view.list_focus.clone()));
+}
+
+#[gpui::test]
+fn keyboard_opens_the_menu(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.cx.simulate_keystrokes("shift-f10");
+    assert!(
+        test.cx.debug_bounds("menu").is_none(),
+        "nothing is selected"
+    );
+    test.cx.simulate_keystrokes("down menu");
+    assert!(test.cx.debug_bounds("menu").is_some());
+    test.cx.simulate_keystrokes("escape");
+    assert!(test.cx.debug_bounds("menu").is_none());
+    assert!(is_focused(&mut test, |view, _| view.list_focus.clone()));
+}
+
+#[gpui::test]
+fn tree_is_ended_from_its_root(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    right_click(&mut test, "row-0");
+    choose(&mut test, "Dừng cả cây");
+    let keys = test
+        .view
+        .read_with(test.cx, |view, _| view.action.as_ref().unwrap().keys.len());
+    assert_eq!(keys, 3, "the question counts the whole tree");
+    answer(&mut test, "enter");
+    test.wait_until(|view| state(view) == Some(&State::Done));
+    assert_eq!(test.control.calls(), [("terminate tree", 1)]);
+}
+
+#[gpui::test]
+fn suspend_asks_first(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    right_click(&mut test, "row-0");
+    choose(&mut test, "Tạm dừng");
+    assert!(test.cx.debug_bounds("question").is_some());
+    assert_eq!(test.control.calls(), []);
+    answer(&mut test, "enter");
+    test.wait_until(|view| state(view) == Some(&State::Done));
+
+    right_click(&mut test, "row-0");
+    choose(&mut test, "Chạy tiếp");
+    assert!(test.cx.debug_bounds("question").is_none());
+    test.wait_until(|view| state(view) == Some(&State::Done));
+    assert_eq!(test.control.calls(), [("suspend", 1), ("resume", 1)]);
+}
+
+#[gpui::test]
+fn priority_menu_marks_the_current_one(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    right_click(&mut test, "row-0");
+    choose(&mut test, "Mức ưu tiên ▸");
+    test.wait_until(|view| {
+        let menu = view.menu.as_ref();
+        menu.is_some_and(|menu| menu.marked() == ["Dưới bình thường"])
+    });
+    choose(&mut test, "Cao");
+    test.wait_until(|view| state(view) == Some(&State::Done));
+    assert_eq!(test.control.calls(), [("prioritise", 1)]);
+}
+
+#[gpui::test]
+fn open_location_needs_a_path(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    right_click(&mut test, "row-0");
+    let names = |test: &Test| {
+        test.view
+            .read_with(test.cx, |view, _| view.menu.as_ref().unwrap().names())
+    };
+    assert!(!names(&test).contains(&"Mở vị trí file"));
+    test.cx.simulate_keystrokes("escape");
+
+    let mut known = three();
+    known[0] = process(4, 0, "d.exe", 5000);
+    known[0].image_path = Some(OsStr::new(r"C:\a b\a.exe").into());
+    test.change(known);
+    right_click(&mut test, "row-0");
+    choose(&mut test, "Mở vị trí file");
+    test.wait_until(|view| state(view) == Some(&State::Done));
+    assert_eq!(*test.located.lock().unwrap(), [r"C:\a b\a.exe"]);
+    assert!(test.cx.debug_bounds("action").is_none());
+}
+
+#[gpui::test]
+fn app_with_one_process_left_stays_selected(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    apps(&mut test);
+    test.click("row-0");
+    test.change(vec![
+        process(2, 1, "web.exe", 2000),
+        process(5, 1, "tool.exe", 10),
+    ]);
+    assert_eq!(test.selected(), Some(key(2)));
+}
+
+#[gpui::test]
+fn no_arrow_while_a_filter_shows_every_match(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    apps(&mut test);
+    assert!(test.cx.debug_bounds("arrow-0").is_some());
+    test.cx.simulate_keystrokes("ctrl-f");
+    test.cx.simulate_input("web");
+    assert_eq!(test.lines(), 4);
+    assert!(test.cx.debug_bounds("arrow-0").is_none());
+}
+
+#[gpui::test]
+fn process_that_ended_meanwhile_is_no_problem(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.control
+        .refusals
+        .lock()
+        .unwrap()
+        .insert(1, ControlError::Gone);
+    test.click("row-0");
+    test.cx.simulate_keystrokes("shift-delete");
+    answer(&mut test, "enter");
+    test.wait_until(|view| state(view) == Some(&State::Done));
 }

@@ -8,6 +8,8 @@ mod control;
 #[cfg(windows)]
 mod details;
 #[cfg(windows)]
+mod explorer;
+#[cfg(windows)]
 mod message;
 #[cfg(windows)]
 mod ntapi;
@@ -27,6 +29,8 @@ mod system;
 pub use control::WindowsControl;
 #[cfg(windows)]
 pub use details::WindowsDetails;
+#[cfg(windows)]
+pub use explorer::show_in_folder;
 #[cfg(windows)]
 pub use message::show_error;
 #[cfg(windows)]

@@ -27,11 +27,13 @@ fn run() -> anyhow::Result<()> {
     use std::sync::Arc;
 
     use tm_ui::Services;
-    use tm_win::{WindowsDetails, WindowsSource};
+    use tm_win::{WindowsControl, WindowsDetails, WindowsSource};
 
     let services = Services {
         open_source: Box::new(|| Ok(Box::new(WindowsSource::new()?))),
         details: Arc::new(WindowsDetails),
+        control: Arc::new(WindowsControl),
+        locate: Arc::new(tm_win::show_in_folder),
     };
     #[cfg(feature = "measure")]
     if let Some(options) = measure::Options::from_args()? {

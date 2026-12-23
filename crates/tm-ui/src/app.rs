@@ -11,12 +11,15 @@ use gpui::{
     Subscription, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
     WindowOptions, WindowVisibility, actions, div, prelude::*, px, size,
 };
-use tm_collector::{Collector, OpenSource, Pace, ProcessDetails, SourceError};
+use tm_collector::{Collector, OpenSource, Pace, ProcessControl, ProcessDetails, SourceError};
 
+use crate::actions::{Action, Locate};
+use crate::confirm::Question;
 use crate::control::button;
 use crate::details::Answer;
 use crate::input::{self, Changed, TextInput};
 use crate::list::{self, Grab};
+use crate::menu::{self, Menu};
 use crate::overview;
 use crate::table::{Layout, Table};
 use crate::text;
@@ -63,17 +66,23 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", PreviousControl, None),
         KeyBinding::new("ctrl-f", GoToFilter, None),
         KeyBinding::new("escape", Escape, Some("TextInput")),
+        KeyBinding::new("escape", Escape, Some("Question")),
+        KeyBinding::new("left", PreviousControl, Some("Question")),
+        KeyBinding::new("right", NextControl, Some("Question")),
         KeyBinding::new("enter", GoToList, Some("TextInput")),
         KeyBinding::new("down", GoToList, Some("TextInput")),
     ]);
     input::bind_keys(cx);
     list::bind_keys(cx);
+    menu::bind_keys(cx);
 }
 
 /// What the window needs from the platform.
 pub struct Services {
     pub open_source: OpenSource,
     pub details: Arc<dyn ProcessDetails>,
+    pub control: Arc<dyn ProcessControl>,
+    pub locate: Locate,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -98,9 +107,13 @@ pub(crate) fn start(
     services: Services,
     opened: impl FnOnce(&Entity<TaskManager>, &mut Window, &mut App) + 'static,
 ) -> Result<(), UiError> {
-    let details = services.details;
-    let feed =
-        Feed::start(services.open_source, FIRST_RHYTHM.pace()).map_err(UiError::Collector)?;
+    let Services {
+        open_source,
+        details,
+        control,
+        locate,
+    } = services;
+    let feed = Feed::start(open_source, FIRST_RHYTHM.pace()).map_err(UiError::Collector)?;
 
     let failure = Rc::new(RefCell::new(None));
     let failed = failure.clone();
@@ -121,7 +134,7 @@ pub(crate) fn start(
             ..WindowOptions::default()
         };
         let opening = cx.open_window(options, |window, cx| {
-            let view = cx.new(|cx| TaskManager::new(feed, details, window, cx));
+            let view = cx.new(|cx| TaskManager::new(feed, details, control, locate, window, cx));
             opened(&view, window, cx);
             view
         });
@@ -176,6 +189,13 @@ pub(crate) struct TaskManager {
     pub(crate) details: Arc<dyn ProcessDetails>,
     /// About the selected line, if that is a process.
     pub(crate) answer: Option<Answer>,
+    pub(crate) control: Arc<dyn ProcessControl>,
+    pub(crate) locate: Locate,
+    /// The last thing that the user did to a process.
+    pub(crate) action: Option<Action>,
+    pub(crate) question: Question,
+    pub(crate) menu: Option<Menu>,
+    pub(crate) menu_focus: FocusHandle,
     filter: Entity<TextInput>,
     pub(crate) scroll: UniformListScrollHandle,
     pub(crate) list_focus: FocusHandle,
@@ -191,6 +211,8 @@ impl TaskManager {
     fn new(
         feed: Feed,
         details: Arc<dyn ProcessDetails>,
+        control: Arc<dyn ProcessControl>,
+        locate: Locate,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -213,6 +235,12 @@ impl TaskManager {
             shown_at: None,
             details,
             answer: None,
+            control,
+            locate,
+            action: None,
+            question: Question::new(cx),
+            menu: None,
+            menu_focus: cx.focus_handle(),
             problem: None,
             rhythm: FIRST_RHYTHM,
             visibility: WindowVisibility::Visible,
@@ -369,6 +397,7 @@ impl Render for TaskManager {
         // Here, because everything that can change the selection ends in a new frame.
         self.read_details(cx);
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -404,7 +433,10 @@ impl Render for TaskManager {
                     .child(self.render_toolbar(theme, cx))
                     .children(self.render_warning(theme))
                     .child(self.render_list(theme, cx))
-                    .child(self.render_details(theme)),
+                    .children(self.render_action(theme, cx))
+                    .child(self.render_details(theme))
+                    .children(self.render_menu(theme, cx))
+                    .children(self.render_question(theme, cx)),
             })
     }
 }
