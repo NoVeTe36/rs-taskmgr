@@ -106,8 +106,11 @@ fn collect(interval: Duration, length: Duration) -> Result<()> {
 
     println!("pid {}", std::process::id());
     let (sender, times) = mpsc::channel();
-    let source = Timed(WindowsSource::new()?, sender);
-    let collector = Collector::start(Box::new(source), Pace::Every(interval), Box::new(|| ()))
+    let open = Box::new(|| {
+        let source = Timed(WindowsSource::new()?, sender);
+        Ok(Box::new(source) as Box<dyn SystemSource>)
+    });
+    let collector = Collector::start(open, Pace::Every(interval), Box::new(|| ()))
         .context("cannot start the sampling thread")?;
     std::thread::sleep(length);
     if let Some(error) = collector.error() {

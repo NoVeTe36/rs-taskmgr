@@ -8,4 +8,4 @@ mod collector;
 mod source;
 
 pub use collector::{Collector, Pace, WARM_UP};
-pub use source::{Details, DetailsError, ProcessDetails, SourceError, SystemSource};
+pub use source::{Details, DetailsError, OpenSource, ProcessDetails, SourceError, SystemSource};

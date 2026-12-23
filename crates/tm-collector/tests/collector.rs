@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tm_collector::{Collector, Pace, SourceError, SystemSource, WARM_UP};
+use tm_collector::{Collector, OpenSource, Pace, SourceError, SystemSource, WARM_UP};
 use tm_core::{LONGEST_GAP, ProcessKey, RawCore, RawProcess, RawSample, Snapshot};
 
 /// Longer than any test should have to wait.
@@ -58,16 +58,25 @@ fn start(
     pace: Pace,
     act: impl FnMut(u32) -> Result<(), SourceError> + Send + 'static,
 ) -> (Collector, Receiver<Instant>) {
-    let source = FakeSource {
-        act,
-        count: 0,
-        started: Instant::now(),
-    };
+    start_opening(pace, opened(act))
+}
+
+fn opened(act: impl FnMut(u32) -> Result<(), SourceError> + Send + 'static) -> OpenSource {
+    Box::new(|| {
+        Ok(Box::new(FakeSource {
+            act,
+            count: 0,
+            started: Instant::now(),
+        }))
+    })
+}
+
+fn start_opening(pace: Pace, open: OpenSource) -> (Collector, Receiver<Instant>) {
     let (sender, notified) = mpsc::channel();
     let notify = move || {
         let _ = sender.send(Instant::now());
     };
-    let collector = Collector::start(Box::new(source), pace, Box::new(notify)).unwrap();
+    let collector = Collector::start(open, pace, Box::new(notify)).unwrap();
     (collector, notified)
 }
 
@@ -263,6 +272,71 @@ fn one_failure_is_retried() {
     notified.recv_timeout(PATIENCE).unwrap();
     assert!(collector.error().is_none());
     assert!(collector.latest().unwrap().seq >= 2);
+}
+
+#[test]
+fn start_returns_while_source_opens() {
+    let started = Instant::now();
+    let (collector, notified) = start_opening(
+        FAST,
+        Box::new(|| {
+            thread::sleep(ms(500));
+            opened(|_| Ok(()))()
+        }),
+    );
+    assert!(started.elapsed() < ms(100), "{:?}", started.elapsed());
+    assert!(collector.latest().is_none());
+    notified.recv_timeout(PATIENCE).unwrap();
+    assert!(collector.latest().is_some());
+}
+
+#[test]
+fn reports_why_source_did_not_open() {
+    let failure = SourceError::Unsupported {
+        reason: "too old".into(),
+    };
+    let open: OpenSource = Box::new({
+        let failure = failure.clone();
+        || Err(failure)
+    });
+    let (collector, notified) = start_opening(FAST, open);
+    notified.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(collector.error().as_deref(), Some(&failure));
+    assert_eq!(
+        notified.recv_timeout(PATIENCE),
+        Err(RecvTimeoutError::Disconnected)
+    );
+}
+
+#[test]
+fn drop_while_opening_returns_at_once() {
+    let (release, hang) = mpsc::channel::<()>();
+    let open: OpenSource = Box::new(move || {
+        let _ = hang.recv();
+        opened(|_| Ok(()))()
+    });
+    let (collector, notified) = start_opening(FAST, open);
+    let started = Instant::now();
+    drop(collector);
+    assert!(started.elapsed() < ms(100), "{:?}", started.elapsed());
+    drop(release);
+    assert_eq!(
+        notified.recv_timeout(PATIENCE),
+        Err(RecvTimeoutError::Disconnected)
+    );
+}
+
+#[test]
+fn reports_a_panic_as_stopped() {
+    let (collector, notified) = start(FAST, |call| {
+        assert!(call < 3, "this panic is part of the test");
+        Ok(())
+    });
+    for _ in 0..3 {
+        notified.recv_timeout(PATIENCE).unwrap();
+    }
+    assert_eq!(collector.error().as_deref(), Some(&SourceError::Stopped));
+    assert_eq!(collector.latest().unwrap().seq, 2);
 }
 
 #[test]
