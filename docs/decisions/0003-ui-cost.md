@@ -1,6 +1,6 @@
 # 0003: What the window costs
 
-Date: 2026-12-23. Status: memory, frames and CPU while in use are within their limits. **Missed: the start,
+Date: 2026-12-23. Status: memory and frames are within their limits. CPU is not decided. **Missed: the start,
 CPU while minimised as measured, and the handle count.**
 
 `ci/measure.ps1` ran once, 15 minutes, on the owner's PC while nobody used it: commit `7c4190d` (with actions,
@@ -34,10 +34,35 @@ charts (`2636b57`) had a median of 19.0 MB.
   clock ticks of 15.6 ms. Work that starts with the tick is then counted too high, and other work too low.
   While nothing of a window can be seen, GPUI may wait with a timer instead of the screen, which would fit.
   This is a guess from reading GPUI's source. Counting processor cycles would tell. The same doubt holds for
-  the CPU goals that were met.
+  the CPU goals that were met. Counting
+  cycles later showed that the ticks cannot be trusted: see below.
 - **Handles.** They fell to 710 after the 10 minutes and stayed there for the 4 minutes that followed, so this
   does not look like a leak. It is not proof either.
 
+## What was found afterwards
+
+Measured on GitHub's Windows machines, which have 2 logical processors and draw without a graphics card. The
+numbers of one machine cannot be compared with those of the owner's PC, only with each other.
+
+- **`GetProcessTimes` cannot measure an idle window.** For a paused window it said 0.000 % of one core, 0.317 %
+  and 0.950 % in three runs, while the cycles said 0.618 % and 0.450 % in the two that counted them. So the CPU
+  goals above, met or missed, are not decided. `tm-bench watch` now counts cycles too, for each thread.
+- **CPU while minimised comes from GPUI.** Our threads (`collector`, `icons`) used nothing. All of it was GPUI's
+  `VSyncProvider` thread, which invalidates every window at each refresh of the screen, seen or not, and the main
+  thread, which answers. It does the same for a paused window. The cost grows with the refresh rate, so it is
+  higher at the 144 Hz of the owner's PC.
+- **A change in GPUI helps.** With a trial copy of `gpui_platform_windows` (branch `try-idle-vsync`) whose thread
+  wakes up 10 times a second while no window can be seen, a minimised window used 0.176 % of one core instead of
+  0.748 %. These were two machines; paused, where the trial changes nothing, the second one was about a quarter
+  cheaper too. GPUI 0.3.0 has no setting for this. Not adopted: it means keeping a changed copy of that crate.
+- **The start.** Reading the processes was done after about 40 to 55 ms, before there was a window. The first
+  frame did not use it and stayed empty; now it has the list, which saves about one frame. The rest is the start
+  of the program, GPUI, the graphics driver and the window.
+- **Not known: why the owner's PC needs 492 ms.** GPUI starts the first graphics adapter that Windows lists. If
+  that is the GTX 1650, its driver, or waking it up, may be what takes the time. `tm-bench gpus` times each
+  adapter, and `tm-bench open` now shows the steps of each start. Both have to run on that PC.
+
 ## What is left
 
-Measure CPU in cycles, time the parts of the start, and compare with the original Task Manager.
+Run `tm-bench gpus` and `tm-bench open` on the owner's PC, measure its CPU in cycles, and compare with the
+original Task Manager.
