@@ -152,7 +152,10 @@ fn tree_is_scanned_again() {
 fn tree_leaves_out_the_spared() {
     let mut parent = Running::start("parent");
     let key = parent.key();
-    assert_eq!(WindowsControl::new().terminate_tree(key, &[key.pid]), []);
+    // It goes on starting children, so there can always be one more.
+    let left = WindowsControl::new().terminate_tree(key, &[key.pid]);
+    let is_late = |left: &Left| left.key != key && left.error == ControlError::StillRunning;
+    assert!(left.iter().all(is_late), "{left:?}");
     assert!(parent.0.try_wait().unwrap().is_none());
     assert_eq!(WindowsControl::new().terminate_tree(key, &[]), []);
 }
@@ -163,6 +166,12 @@ fn wrong_creation_time_touches_nothing() {
     let key = ProcessKey {
         created: window.key().created + 1,
         ..window.key()
+    };
+    // Comes from whoever started the test, so it is not always normal.
+    let priority = WindowsControl::new().priority(window.key()).unwrap();
+    let other = match priority {
+        Some(Priority::Low) => Priority::BelowNormal,
+        _ => Priority::Low,
     };
     let gone = ControlError::Gone;
     assert_eq!(WindowsControl::new().close(key), Err(gone.clone()));
@@ -176,13 +185,13 @@ fn wrong_creation_time_touches_nothing() {
     assert_eq!(WindowsControl::new().suspend(key), Err(gone.clone()));
     assert_eq!(WindowsControl::new().resume(key), Err(gone.clone()));
     assert_eq!(WindowsControl::new().priority(key), Err(gone.clone()));
-    let result = WindowsControl::new().set_priority(key, Priority::Low);
+    let result = WindowsControl::new().set_priority(key, other);
     assert_eq!(result, Err(gone));
 
     std::thread::sleep(Duration::from_millis(300));
     assert!(window.0.try_wait().unwrap().is_none(), "still running");
-    let priority = WindowsControl::new().priority(window.key());
-    assert_eq!(priority, Ok(Some(Priority::Normal)));
+    let now = WindowsControl::new().priority(window.key());
+    assert_eq!(now, Ok(priority));
 }
 
 #[test]

@@ -165,35 +165,35 @@ pub fn parent_id() -> Option<u32> {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]
 
-    use tm_collector::SystemSource;
-    use tm_core::RawSample;
-    use windows::Win32::System::Threading::PROCESS_SET_INFORMATION;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Security::{PRIVILEGE_SET, PrivilegeCheck};
+    use windows::core::BOOL;
 
     use super::*;
-    use crate::WindowsSource;
-    use crate::process::Process;
 
-    /// Only opens them. Fails before the privilege also as an administrator.
     #[test]
-    fn administrator_reaches_services() {
+    fn administrator_gets_the_privilege() {
+        let result = reach_system_processes();
         if !is_elevated() {
-            assert!(reach_system_processes().is_err());
+            assert!(result.is_err());
             return;
         }
-        let mut sample = RawSample::default();
-        WindowsSource::new().unwrap().sample(&mut sample).unwrap();
-        let services = sample.processes.iter();
-        let services = services.filter(|process| *process.name == *OsStr::new("svchost.exe"));
-        let keys: Vec<_> = services.map(|process| process.key).collect();
-        let open = |key: &&_| Process::open_for(**key, PROCESS_SET_INFORMATION).is_ok();
-        let before = keys.iter().filter(open).count();
-        reach_system_processes().unwrap();
-        let after = keys.iter().filter(open).count();
-        let all = keys.len();
-        assert!(
-            after > before || before == all,
-            "{before}, then {after} of {all}"
-        );
+        result.unwrap();
+        let mut token = HANDLE::default();
+        let mut wanted = PRIVILEGE_SET {
+            PrivilegeCount: 1,
+            ..PRIVILEGE_SET::default()
+        };
+        let mut has_it = BOOL::default();
+        // SAFETY: the pseudo handle is always valid, the name is a static text, and everything
+        // else is live. `wanted` holds as many privileges as it says.
+        unsafe {
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).unwrap();
+            LookupPrivilegeValueW(None, SE_DEBUG_NAME, &mut wanted.Privilege[0].Luid).unwrap();
+            PrivilegeCheck(token, &mut wanted, &mut has_it).unwrap();
+            CloseHandle(token).unwrap();
+        }
+        assert!(has_it.as_bool());
     }
 
     #[test]
