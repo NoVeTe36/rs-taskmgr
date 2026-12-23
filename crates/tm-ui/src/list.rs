@@ -93,6 +93,14 @@ impl TaskManager {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .when(self.table.lines().is_empty(), |list| {
+                        list.child(
+                            div()
+                                .debug_selector(|| "no-match".into())
+                                .p_4()
+                                .child(text::NO_MATCH),
+                        )
+                    })
                     .child(rows)
                     .children(self.thumb().map(|thumb| render_thumb(thumb, theme, cx)))
                     .when(self.grab.is_some(), |list| list.child(follow_mouse(cx))),

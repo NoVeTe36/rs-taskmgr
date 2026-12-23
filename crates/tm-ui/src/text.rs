@@ -2,9 +2,13 @@
 
 use tm_core::Column;
 
+use crate::table::Layout;
+
 pub const TITLE: &str = "rs-taskmgr";
 pub const LOADING: &str = "Đang đọc số liệu…";
 pub const PROCESSES: &str = "Tiến trình";
+pub const FILTER: &str = "Lọc theo tên hoặc PID (Ctrl+F)";
+pub const NO_MATCH: &str = "Không có tiến trình nào khớp";
 pub const OPEN: &str = "Mở";
 pub const CLOSE: &str = "Thu gọn";
 
@@ -17,6 +21,15 @@ pub fn column(column: Column) -> &'static str {
         Column::WorkingSet => "Working Set",
         Column::PrivateBytes => "Private Bytes",
         Column::Io => "I/O",
+    }
+}
+
+#[must_use]
+pub fn layout(layout: Layout) -> &'static str {
+    match layout {
+        Layout::Apps => "App",
+        Layout::Tree => "Cây",
+        Layout::Flat => "Phẳng",
     }
 }
 

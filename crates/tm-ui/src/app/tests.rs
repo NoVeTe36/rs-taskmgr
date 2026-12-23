@@ -219,7 +219,7 @@ fn press_selects_the_process_under_the_pointer(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn arrow_keys_move_the_selection(cx: &mut TestAppContext) {
-    let mut test = Test::new(three(), cx);
+    let test = Test::new(three(), cx);
     for (keys, pid) in [
         ("down", 1),
         ("down", 2),
@@ -242,7 +242,7 @@ fn arrow_keys_move_the_selection(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn page_keys_move_by_what_fits(cx: &mut TestAppContext) {
-    let mut test = Test::new(many(), cx);
+    let test = Test::new(many(), cx);
     test.cx.simulate_keystrokes("home pagedown");
     let line = test
         .view
@@ -265,6 +265,79 @@ fn header_click_sorts(cx: &mut TestAppContext) {
     assert!(sort(&test).descending);
     test.click("header-PrivateBytes");
     assert!(!sort(&test).descending);
+}
+
+fn is_focused(test: &mut Test, handle: impl Fn(&TaskManager, &App) -> FocusHandle) -> bool {
+    let view = test.view.clone();
+    test.cx
+        .update(|window, cx| handle(view.read(cx), cx).is_focused(window))
+}
+
+#[gpui::test]
+fn typing_filters_at_once(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.cx.simulate_keystrokes("ctrl-f");
+    assert!(is_focused(&mut test, |view, cx| view
+        .filter
+        .focus_handle(cx)));
+    test.cx.simulate_input("B.e");
+    assert_eq!(test.lines(), 1);
+    test.cx.simulate_keystrokes("down down");
+    assert_eq!(test.selected(), Some(key(2)));
+}
+
+#[gpui::test]
+fn escape_clears_then_leaves(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.cx.simulate_keystrokes("ctrl-f");
+    test.cx.simulate_input("b");
+    test.cx.simulate_keystrokes("escape");
+    assert_eq!(test.lines(), 3);
+    assert!(is_focused(&mut test, |view, cx| view
+        .filter
+        .focus_handle(cx)));
+    test.cx.simulate_keystrokes("escape");
+    assert!(is_focused(&mut test, |view, _| view.list_focus.clone()));
+}
+
+#[gpui::test]
+fn layout_buttons_switch_views(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.cx.simulate_keystrokes("ctrl-f");
+    test.cx.simulate_input("c.");
+    for (button, layout, lines) in [
+        ("layout-Tree", Layout::Tree, 2),
+        ("layout-Apps", Layout::Apps, 1),
+        ("layout-Flat", Layout::Flat, 1),
+    ] {
+        test.click(button);
+        let view = test.view.read_with(test.cx, |view, cx| {
+            (view.table.layout(), view.filter.read(cx).text())
+        });
+        assert_eq!(view, (layout, "c.".into()));
+        assert_eq!(test.lines(), lines, "{button}");
+    }
+}
+
+#[gpui::test]
+fn tab_and_enter_reach_a_button(cx: &mut TestAppContext) {
+    let test = Test::new(three(), cx);
+    test.cx.simulate_keystrokes("ctrl-f tab tab enter");
+    // Buttons act on the release.
+    test.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    let layout = test.view.read_with(test.cx, |view, _| view.table.layout());
+    assert_eq!(layout, Layout::Tree);
+}
+
+#[gpui::test]
+fn nothing_found_says_so(cx: &mut TestAppContext) {
+    let test = Test::new(three(), cx);
+    assert!(test.cx.debug_bounds("no-match").is_none());
+    test.cx.simulate_keystrokes("ctrl-f");
+    test.cx.simulate_input("zzz");
+    assert!(test.cx.debug_bounds("no-match").is_some());
 }
 
 #[gpui::test]

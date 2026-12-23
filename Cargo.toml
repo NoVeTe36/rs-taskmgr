@@ -15,6 +15,7 @@ gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = { version = "=0.3.0", default-features = false }
 thiserror = "2"
 unicode-normalization = "0.1"
+unicode-segmentation = "1"
 windows = "0.62"
 
 [workspace.lints.clippy]

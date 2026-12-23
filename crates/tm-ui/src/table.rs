@@ -213,7 +213,7 @@ impl Table {
         });
     }
 
-    #[must_use]
+    #[cfg(test)]
     pub fn selected(&self) -> Option<&Item> {
         self.selected.as_ref().map(|(item, _)| item)
     }
