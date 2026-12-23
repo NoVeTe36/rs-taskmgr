@@ -4,6 +4,8 @@
 //! process.
 
 #[cfg(windows)]
+mod control;
+#[cfg(windows)]
 mod details;
 #[cfg(windows)]
 mod message;
@@ -21,6 +23,8 @@ mod source;
 #[cfg(windows)]
 mod system;
 
+#[cfg(windows)]
+pub use control::WindowsControl;
 #[cfg(windows)]
 pub use details::WindowsDetails;
 #[cfg(windows)]

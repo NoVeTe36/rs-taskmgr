@@ -2,75 +2,27 @@
 #![allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::os::windows::ffi::OsStringExt;
-use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use tm_collector::{DetailsError, ProcessDetails, SystemSource};
 use tm_core::{ProcessKey, RawProcess, RawSample};
 use tm_win::{WindowsDetails, WindowsSource};
-use windows::Win32::Foundation::{FILETIME, HANDLE};
+use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::{
     CREATE_SUSPENDED, GetCurrentProcess, GetProcessHandleCount, GetProcessIoCounters,
     GetProcessTimes, IO_COUNTERS,
 };
 
+mod running;
+
+use running::{READY, ROLE, Running};
+
 const MB: u64 = 1 << 20;
-/// Tells `child` what to do. Not set in a normal test run.
-const ROLE: &str = "TM_WIN_TEST_CHILD";
-const READY: &str = "child is ready";
-
-/// A process started by a test, ended with it.
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-impl Running {
-    /// Runs this same program as `child` in the given role, and waits until it is ready.
-    fn start(role: &str) -> Self {
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["child", "--exact", "--nocapture"])
-            .env(ROLE, role)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let output = BufReader::new(child.stdout.take().unwrap());
-        let mut running = Self(child);
-        running.wait_until_ready(output);
-        running
-    }
-
-    fn wait_until_ready(&mut self, output: impl BufRead) {
-        let mut lines = output.lines().map_while(Result::ok);
-        assert!(lines.any(|line| line.contains(READY)), "child ended early");
-    }
-
-    fn handle(&self) -> HANDLE {
-        HANDLE(self.0.as_raw_handle())
-    }
-
-    fn key(&self) -> ProcessKey {
-        let mut times = [FILETIME::default(); 4];
-        let [created, exited, kernel, user] = &mut times;
-        // SAFETY: the child's handle is open and the pointers are distinct, live FILETIMEs.
-        unsafe { GetProcessTimes(self.handle(), created, exited, kernel, user) }.unwrap();
-        ProcessKey {
-            pid: self.0.id(),
-            created: u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime),
-        }
-    }
-}
-
 /// Not a test of its own: the other tests start this program again to run it.
 #[test]
 fn child() {
