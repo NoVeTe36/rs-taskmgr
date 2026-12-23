@@ -507,8 +507,11 @@ mod tests {
 
     impl Drop for Family {
         fn drop(&mut self) {
-            // The child ends with its input, which it shares.
-            drop(self.parent.stdin.take());
+            // Checks that it still is the same process, as everything here does.
+            if let Ok(child) = open(self.keys[1], PROCESS_TERMINATE) {
+                let _ = terminate(&child);
+            }
+            let _ = self.parent.kill();
             let _ = self.parent.wait();
         }
     }
