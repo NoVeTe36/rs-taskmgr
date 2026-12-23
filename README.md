@@ -18,8 +18,8 @@ cargo run --release -p tm-app
 
 Ctrl+F goes to the filter, Esc empties it and then goes back to the list. Tab reaches every button. In
 the list, the arrow keys, Page Up, Page Down, Home and End move the selection, Left and Right close
-and open a line. Delete ends the selected line, Shift+Delete its whole tree, and the menu key or a right
-click shows every action.
+and open a line. Delete asks the selected program to close, Shift+Delete ends it at
+once, and the menu key or a right click shows every action.
 
 | Crate | What it does |
 |---|---|
