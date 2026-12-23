@@ -5,7 +5,8 @@ use std::ffi::OsStr;
 use std::sync::Arc;
 
 use tm_core::{
-    AppGroup, Column, ProcessKey, ProcessRow, Snapshot, Sort, arrange, arrange_tree, group_by_app,
+    AppGroup, Column, ProcessKey, ProcessRow, Snapshot, Sort, SystemRow, arrange, arrange_tree,
+    group_by_app,
 };
 
 use crate::format;
@@ -131,6 +132,12 @@ impl Table {
     pub fn show(&mut self, snapshot: Arc<Snapshot>) {
         self.snapshot = snapshot;
         self.arrange();
+    }
+
+    /// The whole machine, at the moment of the lines.
+    #[must_use]
+    pub fn system(&self) -> &SystemRow {
+        &self.snapshot.system
     }
 
     #[must_use]

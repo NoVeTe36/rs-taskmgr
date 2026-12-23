@@ -12,6 +12,8 @@ mod format;
 mod input;
 #[cfg(windows)]
 mod list;
+#[cfg(windows)]
+mod overview;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod scrollbar;
 #[cfg_attr(not(windows), allow(dead_code))]

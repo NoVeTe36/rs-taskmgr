@@ -11,6 +11,8 @@ pub struct Theme {
     pub hover: Rgba,
     pub selected: Rgba,
     pub accent: Rgba,
+    /// Behind a message about something wrong.
+    pub warning: Rgba,
 }
 
 impl Theme {
@@ -25,6 +27,7 @@ impl Theme {
                 hover: rgb(0xf0f0f0),
                 selected: rgb(0xcce4f7),
                 accent: rgb(0x005fb8),
+                warning: rgb(0xfff4ce),
             },
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Self {
                 background: rgb(0x1e1e1e),
@@ -35,6 +38,7 @@ impl Theme {
                 hover: rgb(0x2f2f2f),
                 selected: rgb(0x264f73),
                 accent: rgb(0x60cdff),
+                warning: rgb(0x433519),
             },
         }
     }

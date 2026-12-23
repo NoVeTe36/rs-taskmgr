@@ -7,20 +7,49 @@ use std::time::Duration;
 
 use async_channel::Receiver;
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, Render,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, Render, Role,
     Subscription, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
-    WindowOptions, actions, div, prelude::*, px, size,
+    WindowOptions, WindowVisibility, actions, div, prelude::*, px, size,
 };
-use tm_collector::{Collector, OpenSource, Pace, ProcessDetails};
+use tm_collector::{Collector, OpenSource, Pace, ProcessDetails, SourceError};
 
 use crate::control::button;
 use crate::input::{self, Changed, TextInput};
 use crate::list::{self, Grab};
+use crate::overview;
 use crate::table::{Layout, Table};
 use crate::text;
 use crate::theme::Theme;
 
-const DEFAULT_PACE: Pace = Pace::Every(Duration::from_secs(2));
+/// How often the user wants new numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rhythm {
+    Second,
+    TwoSeconds,
+    Paused,
+}
+
+impl Rhythm {
+    fn pace(self) -> Pace {
+        match self {
+            Self::Second => Pace::Every(Duration::from_secs(1)),
+            Self::TwoSeconds => Pace::Every(Duration::from_secs(2)),
+            Self::Paused => Pace::Paused,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Second => text::EVERY_SECOND,
+            Self::TwoSeconds => text::EVERY_TWO_SECONDS,
+            Self::Paused => text::PAUSED,
+        }
+    }
+}
+
+const FIRST_RHYTHM: Rhythm = Rhythm::TwoSeconds;
+/// So many rests without a new snapshot mean that the source is stuck.
+const PATIENT_RESTS: u32 = 3;
 
 actions!(
     app,
@@ -60,7 +89,8 @@ pub enum UiError {
 ///
 /// If the window or the sampling thread cannot be started.
 pub fn run(services: Services) -> Result<(), UiError> {
-    let feed = Feed::start(services.open_source, DEFAULT_PACE).map_err(UiError::Collector)?;
+    let feed =
+        Feed::start(services.open_source, FIRST_RHYTHM.pace()).map_err(UiError::Collector)?;
 
     let failure = Rc::new(RefCell::new(None));
     let failed = failure.clone();
@@ -121,6 +151,15 @@ pub(crate) struct TaskManager {
     pub(crate) table: Table,
     /// The number of the snapshot in `table`. 0 before the first.
     shown: u64,
+    /// Why there is no newer snapshot, if there is a reason.
+    problem: Option<Arc<SourceError>>,
+    rhythm: Rhythm,
+    /// Minimised windows need no numbers.
+    visibility: WindowVisibility,
+    /// Age of the snapshot in seconds, once it is too old.
+    stale: Option<u64>,
+    /// Measures `stale`. Replaced, and so started again, by each snapshot.
+    aging: Task<()>,
     filter: Entity<TextInput>,
     pub(crate) scroll: UniformListScrollHandle,
     pub(crate) list_focus: FocusHandle,
@@ -129,6 +168,7 @@ pub(crate) struct TaskManager {
     _listening: Task<()>,
     _filtering: Subscription,
     _appearance: Subscription,
+    _visibility: Subscription,
 }
 
 impl TaskManager {
@@ -137,6 +177,7 @@ impl TaskManager {
         let list_focus = cx.focus_handle().tab_index(0).tab_stop(true);
         window.focus(&list_focus, cx);
         let filter = cx.new(|cx| TextInput::new(text::FILTER, cx));
+        let this = cx.weak_entity();
         let listening = cx.spawn(async move |this, cx| {
             while wakes.recv().await.is_ok() {
                 if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
@@ -148,6 +189,11 @@ impl TaskManager {
             collector,
             table: Table::new(),
             shown: 0,
+            problem: None,
+            rhythm: FIRST_RHYTHM,
+            visibility: WindowVisibility::Visible,
+            stale: None,
+            aging: Task::ready(()),
             _filtering: cx.subscribe(&filter, |this, filter, _: &Changed, cx| {
                 this.table.set_filter(&filter.read(cx).text());
                 cx.notify();
@@ -158,6 +204,13 @@ impl TaskManager {
             grab: None,
             _listening: listening,
             _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            _visibility: window.observe_window_visibility(move |visibility, _, cx| {
+                // Fails only when the view is gone.
+                let _ = this.update(cx, |this, cx| {
+                    this.visibility = visibility;
+                    this.apply_pace(cx);
+                });
+            }),
         }
     }
 
@@ -167,8 +220,73 @@ impl TaskManager {
         {
             self.shown = latest.seq;
             self.table.show(latest);
+            self.watch_age(cx);
         }
+        self.problem = self.collector.error();
         cx.notify();
+    }
+
+    fn set_rhythm(&mut self, rhythm: Rhythm, cx: &mut Context<Self>) {
+        self.rhythm = rhythm;
+        self.apply_pace(cx);
+        cx.notify();
+    }
+
+    fn pace(&self) -> Pace {
+        if self.visibility.is_visible() {
+            self.rhythm.pace()
+        } else {
+            Pace::Paused
+        }
+    }
+
+    fn apply_pace(&mut self, cx: &mut Context<Self>) {
+        self.collector.set_pace(self.pace());
+        self.watch_age(cx);
+    }
+
+    /// Counts the seconds from now on. Nothing wakes up before the numbers really are too old.
+    fn watch_age(&mut self, cx: &mut Context<Self>) {
+        self.stale = None;
+        self.aging = match self.pace() {
+            Pace::Paused => Task::ready(()),
+            Pace::Every(rest) => cx.spawn(async move |this, cx| {
+                let mut wait = rest * PATIENT_RESTS;
+                let mut age = Duration::ZERO;
+                loop {
+                    cx.background_executor().timer(wait).await;
+                    age += wait;
+                    wait = Duration::from_secs(1);
+                    let shown = this.update(cx, |this, cx| {
+                        this.stale = Some(age.as_secs());
+                        cx.notify();
+                    });
+                    if shown.is_err() {
+                        return;
+                    }
+                }
+            }),
+        };
+    }
+
+    /// What is wrong with the numbers in the table.
+    fn render_warning(&self, theme: Theme) -> Option<impl IntoElement + use<>> {
+        let problem = self.problem.as_deref().map(text::problem);
+        let warning: Vec<_> = problem
+            .into_iter()
+            .chain(self.stale.map(text::stale))
+            .collect();
+        (!warning.is_empty()).then(|| {
+            div()
+                .id("warning")
+                .debug_selector(|| "warning".into())
+                .role(Role::Status)
+                .aria_label(warning.join(" "))
+                .px_3()
+                .py_1()
+                .bg(theme.warning)
+                .child(warning.join(" "))
+        })
     }
 
     fn render_toolbar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -187,6 +305,18 @@ impl TaskManager {
                 }))
                 .child(name)
         });
+        let rhythms = [Rhythm::Second, Rhythm::TwoSeconds, Rhythm::Paused].map(|rhythm| {
+            let name = rhythm.name();
+            let chosen = self.rhythm == rhythm;
+            button(name, name, theme)
+                .debug_selector(|| format!("rhythm-{rhythm:?}"))
+                .aria_toggled(chosen.into())
+                .px_3()
+                .py_1()
+                .when(chosen, |button| button.bg(theme.selected))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_rhythm(rhythm, cx)))
+                .child(name)
+        });
         div()
             .flex()
             .items_center()
@@ -194,6 +324,8 @@ impl TaskManager {
             .p_2()
             .child(div().w(px(280.0)).child(self.filter.clone()))
             .child(div().flex_1())
+            .children(rhythms)
+            .child(div().w(px(16.0)))
             .children(layouts)
     }
 }
@@ -225,15 +357,31 @@ impl Render for TaskManager {
                     window.focus(&this.list_focus, cx);
                 }
             }))
-            .map(|view| {
-                if self.shown == 0 {
-                    view.child(div().p_4().child(text::LOADING))
-                } else {
-                    view.child(self.render_toolbar(theme, cx))
-                        .child(self.render_list(theme, cx))
+            .map(|view| match self.problem.as_deref() {
+                // Numbers that may be wrong are worse than none.
+                Some(problem @ SourceError::Unsupported { .. }) => {
+                    view.child(message(text::problem(problem)))
                 }
+                Some(problem) if self.shown == 0 => view.child(message(text::problem(problem))),
+                None if self.shown == 0 => view.child(message(text::LOADING.into())),
+                _ => view
+                    .child(overview::render(self.table.system(), theme))
+                    .child(self.render_toolbar(theme, cx))
+                    .children(self.render_warning(theme))
+                    .child(self.render_list(theme, cx)),
             })
     }
+}
+
+/// Shown in place of everything else.
+fn message(text: String) -> impl IntoElement {
+    div()
+        .id("message")
+        .debug_selector(|| "message".into())
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .p_4()
+        .child(text)
 }
 
 #[cfg(test)]

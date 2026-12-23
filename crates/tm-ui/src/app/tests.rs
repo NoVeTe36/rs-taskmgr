@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Instant;
 
@@ -11,15 +12,30 @@ use super::*;
 use crate::table::{Item, Layout};
 
 const PATIENCE: Duration = Duration::from_secs(10);
+/// Time enough for a sample that must not come.
+const QUIET: Duration = Duration::from_millis(300);
 const FAST: Pace = Pace::Every(Duration::from_millis(10));
 
 /// What the source of a test finds from now on.
 #[derive(Clone, Default)]
-struct World(Arc<Mutex<Vec<RawProcess>>>);
+struct World {
+    /// While a test holds this lock, the source hangs.
+    processes: Arc<Mutex<Vec<RawProcess>>>,
+    failure: Arc<Mutex<Option<SourceError>>>,
+    samples: Arc<AtomicU32>,
+}
 
 impl World {
     fn set(&self, processes: Vec<RawProcess>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = processes;
+        *self.processes.lock().unwrap() = processes;
+    }
+
+    fn fail(&self, failure: SourceError) {
+        *self.failure.lock().unwrap() = Some(failure);
+    }
+
+    fn samples(&self) -> u32 {
+        self.samples.load(Ordering::Relaxed)
     }
 
     fn open(&self) -> OpenSource {
@@ -38,14 +54,14 @@ struct FakeSource {
 
 impl SystemSource for FakeSource {
     fn sample(&mut self, sample: &mut RawSample) -> Result<(), SourceError> {
+        self.world.samples.fetch_add(1, Ordering::Relaxed);
+        if let Some(failure) = self.world.failure.lock().unwrap().clone() {
+            // Not a panic, which would show up in the output of the test.
+            return Err(failure);
+        }
         *sample = RawSample {
             at: self.started.elapsed(),
-            processes: self
-                .world
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
+            processes: self.world.processes.lock().unwrap().clone(),
             ..RawSample::default()
         };
         Ok(())
@@ -322,7 +338,8 @@ fn layout_buttons_switch_views(cx: &mut TestAppContext) {
 #[gpui::test]
 fn tab_and_enter_reach_a_button(cx: &mut TestAppContext) {
     let test = Test::new(three(), cx);
-    test.cx.simulate_keystrokes("ctrl-f tab tab enter");
+    test.cx
+        .simulate_keystrokes("ctrl-f tab tab tab tab tab enter");
     // Buttons act on the release.
     test.cx.simulate_event(gpui::KeyUpEvent {
         keystroke: gpui::Keystroke::parse("enter").unwrap(),
@@ -338,6 +355,121 @@ fn nothing_found_says_so(cx: &mut TestAppContext) {
     test.cx.simulate_keystrokes("ctrl-f");
     test.cx.simulate_input("zzz");
     assert!(test.cx.debug_bounds("no-match").is_some());
+}
+
+#[gpui::test]
+fn minimising_pauses_sampling(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.cx.simulate_visibility_change(WindowVisibility::Hidden);
+    test.cx.run_until_parked();
+    // The sample in progress may still finish.
+    thread::sleep(Duration::from_millis(100));
+    let before = test.world.samples();
+    thread::sleep(QUIET);
+    assert_eq!(test.world.samples(), before);
+
+    test.world.set(three()[..1].to_vec());
+    let shown = Instant::now();
+    test.cx
+        .simulate_visibility_change(WindowVisibility::Visible);
+    test.wait_until(|view| view.table.lines().len() == 1);
+    assert!(shown.elapsed() < Duration::from_secs(1));
+}
+
+#[gpui::test]
+fn restoring_keeps_a_chosen_pause(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.click("rhythm-Paused");
+    test.cx.simulate_visibility_change(WindowVisibility::Hidden);
+    test.cx
+        .simulate_visibility_change(WindowVisibility::Visible);
+    test.cx.run_until_parked();
+    thread::sleep(Duration::from_millis(100));
+    let before = test.world.samples();
+    thread::sleep(QUIET);
+    assert_eq!(test.world.samples(), before);
+    test.click("rhythm-Second");
+    thread::sleep(QUIET);
+    assert!(test.world.samples() > before);
+}
+
+fn stale(test: &Test) -> Option<u64> {
+    test.view.read_with(test.cx, |view, _| view.stale)
+}
+
+fn advance(test: &mut Test, time: Duration) {
+    test.cx.executor().advance_clock(time);
+    test.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn says_how_old_the_numbers_are(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    let processes = test.world.processes.clone();
+    let hang = processes.lock().unwrap();
+    advance(&mut test, Duration::from_millis(5900));
+    assert_eq!(stale(&test), None);
+    advance(&mut test, Duration::from_millis(100));
+    assert_eq!(stale(&test), Some(6));
+    advance(&mut test, Duration::from_secs(1));
+    assert_eq!(stale(&test), Some(7));
+    assert!(test.cx.debug_bounds("warning").is_some());
+
+    test.click("rhythm-Paused");
+    advance(&mut test, Duration::from_secs(60));
+    assert_eq!(stale(&test), None);
+    assert!(test.cx.debug_bounds("warning").is_none());
+    drop(hang);
+}
+
+#[gpui::test]
+fn a_new_snapshot_is_not_old(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    let processes = test.world.processes.clone();
+    let hang = processes.lock().unwrap();
+    advance(&mut test, Duration::from_secs(6));
+    assert_eq!(stale(&test), Some(6));
+    drop(hang);
+    test.wait_until(|view| view.stale.is_none());
+}
+
+#[gpui::test]
+fn table_works_while_the_source_hangs(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    let processes = test.world.processes.clone();
+    let hang = processes.lock().unwrap();
+    test.click("header-Name");
+    test.cx.simulate_keystrokes("ctrl-f");
+    test.cx.simulate_input("exe");
+    test.cx.simulate_keystrokes("down down");
+    assert_eq!(test.selected(), Some(key(1)));
+    drop(hang);
+}
+
+#[gpui::test]
+fn unsupported_windows_replaces_the_table(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.world.fail(SourceError::Unsupported {
+        reason: "test".into(),
+    });
+    test.wait_until(|view| view.problem.is_some());
+    assert!(test.cx.debug_bounds("message").is_some());
+    assert!(test.cx.debug_bounds("row-0").is_none());
+}
+
+#[gpui::test]
+fn other_errors_keep_the_last_numbers(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.world.fail(SourceError::Windows {
+        call: "Test",
+        code: 5,
+    });
+    test.wait_until(|view| view.problem.is_some());
+    assert!(test.cx.debug_bounds("warning").is_some());
+    assert!(test.cx.debug_bounds("row-0").is_some());
+    test.world.failure.lock().unwrap().take();
+    test.wait_until(|view| view.problem.is_none());
+    assert!(test.cx.debug_bounds("warning").is_none());
 }
 
 #[gpui::test]
