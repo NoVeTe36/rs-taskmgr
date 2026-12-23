@@ -27,5 +27,3 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 cargo deny check
 ```
-
-`spikes/` holds throwaway programs, each a Cargo project of its own.

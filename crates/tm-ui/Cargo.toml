@@ -1,0 +1,22 @@
+[package]
+name = "tm-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tm-core = { path = "../tm-core" }
+
+[target.'cfg(windows)'.dependencies]
+async-channel.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+thiserror.workspace = true
+tm-collector = { path = "../tm-collector" }
+
+[target.'cfg(windows)'.dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

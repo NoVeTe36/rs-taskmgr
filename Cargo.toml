@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["spikes"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +10,9 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+async-channel = "2"
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false }
 thiserror = "2"
 unicode-normalization = "0.1"
 windows = "0.62"
@@ -19,3 +21,6 @@ windows = "0.62"
 unwrap_used = "deny"
 expect_used = "deny"
 undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+lto = "thin"

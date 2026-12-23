@@ -6,6 +6,8 @@
 #[cfg(windows)]
 mod details;
 #[cfg(windows)]
+mod message;
+#[cfg(windows)]
 mod ntapi;
 // On other systems only its tests use it.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -21,5 +23,7 @@ mod system;
 
 #[cfg(windows)]
 pub use details::WindowsDetails;
+#[cfg(windows)]
+pub use message::show_error;
 #[cfg(windows)]
 pub use source::WindowsSource;
