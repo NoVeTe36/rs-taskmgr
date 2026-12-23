@@ -31,6 +31,7 @@ pub fn render(system: &SystemRow, theme: Theme) -> impl IntoElement + use<> {
             .child(value)
     };
     div()
+        .id("overview")
         .flex()
         .flex_none()
         .flex_wrap()

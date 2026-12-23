@@ -6,18 +6,29 @@ A native task manager for Windows 11, written in Rust.
 - It runs with the rights of the signed-in user.
 - Third-party crates are locked in `Cargo.lock` and checked by `cargo deny check` (`deny.toml`).
 
-There is no window yet: the parts below read and arrange the data, and `tm-bench` shows it as text.
+The window shows every process, as apps, as a tree or as a flat list, with a filter, sorting, the load
+of the whole machine, and the path and command line of the selected process. It cannot end or change a
+process yet, and does not show startup apps.
+
+```
+cargo run --release -p tm-app
+```
+
+Ctrl+F goes to the filter, Esc empties it and then goes back to the list. Tab reaches every button. In
+the list, the arrow keys, Page Up, Page Down, Home and End move the selection, Left and Right close
+and open a line.
 
 | Crate | What it does |
 |---|---|
 | `tm-core` | Works out rates, changes, the tree, groups, filter and sort. No Windows calls. |
 | `tm-collector` | Samples on a background thread and hands out the newest snapshot. No Windows calls. |
 | `tm-win` | Reads processes, processors, memory, disks and network from Windows. |
-| `tm-bench` | `snapshot`, `collect`, `views` and `watch`: prints what is read, and what it costs. |
+| `tm-ui` | The window, on GPUI. No Windows calls of its own. |
+| `tm-app` | `rs-taskmgr.exe`: gives the window what `tm-win` reads. |
+| `tm-bench` | Measures the parts and the window, and prints what is read as text. |
 
-```
-cargo run --release -p tm-bench -- snapshot --sort memory --top 20
-```
+`docs/decisions` records what was measured and decided, `docs/ui-checklist.md` what only a person can
+check.
 
 ## Checks
 
@@ -27,3 +38,6 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 cargo deny check
 ```
+
+`ci/measure.ps1` measures the window. It needs `rs-taskmgr.exe`, `tm-bench.exe` and a second build of
+the app with `--features measure`, named `rs-taskmgr-measure.exe`, in one folder.
