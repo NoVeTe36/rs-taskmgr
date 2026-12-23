@@ -1,6 +1,6 @@
 //! Every word the window shows.
 
-use tm_collector::SourceError;
+use tm_collector::{DetailsError, SourceError};
 use tm_core::Column;
 
 use crate::table::Layout;
@@ -53,6 +53,29 @@ pub fn problem(error: &SourceError) -> String {
         }
         SourceError::Stopped => "Đã ngừng cập nhật vì app gặp lỗi. Hãy mở lại app.".into(),
     }
+}
+
+pub const NOTHING_SELECTED: &str = "Chọn một dòng để xem đường dẫn và command line.";
+pub const PATH: &str = "Đường dẫn";
+pub const COMMAND_LINE: &str = "Command line";
+pub const READING: &str = "Đang đọc…";
+pub const IS_32_BIT: &str = "32-bit";
+
+#[must_use]
+pub fn no_details(error: &DetailsError) -> String {
+    match error {
+        DetailsError::NeedsAdministrator => "Cần quyền Administrator".into(),
+        DetailsError::Protected => "Được Windows bảo vệ".into(),
+        DetailsError::Gone => "Tiến trình đã thoát".into(),
+        DetailsError::Windows { call, code } => {
+            format!("Không đọc được ({call}, mã 0x{code:08X})")
+        }
+    }
+}
+
+#[must_use]
+pub fn processes(count: usize) -> String {
+    format!("{count} tiến trình")
 }
 
 #[must_use]

@@ -77,6 +77,22 @@ pub enum Step {
     In,
 }
 
+/// Of file names. Windows itself stops at 255.
+const NAME_LIMIT: usize = 260;
+
+/// What the selected line stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Selection {
+    Process {
+        key: ProcessKey,
+        path: Option<Arc<OsStr>>,
+    },
+    App {
+        path: Option<Arc<OsStr>>,
+        processes: usize,
+    },
+}
+
 /// The text of one line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cells {
@@ -182,7 +198,7 @@ impl Table {
             Line::Process { row, .. } => {
                 let row = self.snapshot.processes.get(row)?;
                 Cells {
-                    name: row.name.to_string_lossy().into_owned(),
+                    name: format::shown_text(&row.name, NAME_LIMIT),
                     pid: row.key.pid.to_string(),
                     cpu: format::percent(row.cpu_percent),
                     working_set: format::bytes(row.working_set),
@@ -193,7 +209,11 @@ impl Table {
             Line::App { group, .. } => {
                 let group = self.groups.get(group)?;
                 Cells {
-                    name: format!("{} ({})", group.name.to_string_lossy(), group.members.len()),
+                    name: format!(
+                        "{} ({})",
+                        format::shown_text(&group.name, NAME_LIMIT),
+                        group.members.len()
+                    ),
                     pid: String::new(),
                     cpu: format::percent(group.cpu_percent),
                     working_set: format::bytes(group.working_set),
@@ -223,6 +243,27 @@ impl Table {
     #[cfg(test)]
     pub fn selected(&self) -> Option<&Item> {
         self.selected.as_ref().map(|(item, _)| item)
+    }
+
+    #[must_use]
+    pub fn selection(&self) -> Option<Selection> {
+        Some(match *self.lines.get(self.selected_line()?)? {
+            Line::Process { row, .. } => {
+                let row = self.snapshot.processes.get(row)?;
+                Selection::Process {
+                    key: row.key,
+                    path: row.image_path.clone(),
+                }
+            }
+            Line::App { group, .. } => {
+                let members = &self.groups.get(group)?.members;
+                let first = self.snapshot.processes.get(*members.first()?)?;
+                Selection::App {
+                    path: first.image_path.clone(),
+                    processes: members.len(),
+                }
+            }
+        })
     }
 
     #[must_use]

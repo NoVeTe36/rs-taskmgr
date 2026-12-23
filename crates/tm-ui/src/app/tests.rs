@@ -5,7 +5,7 @@ use std::thread;
 use std::time::Instant;
 
 use gpui::{Entity, Modifiers, MouseButton, ScrollStrategy, TestAppContext, VisualTestContext};
-use tm_collector::{SourceError, SystemSource};
+use tm_collector::{Details, DetailsError, SourceError, SystemSource};
 use tm_core::{Column, ProcessKey, RawProcess, RawSample};
 
 use super::*;
@@ -92,8 +92,29 @@ fn key(pid: u32) -> Item {
     })
 }
 
+/// Knows one command line, or the error that a test has chosen.
+#[derive(Default)]
+struct FakeDetails {
+    asked: Mutex<Vec<u32>>,
+    failure: Mutex<Option<DetailsError>>,
+}
+
+impl ProcessDetails for FakeDetails {
+    fn details(&self, key: ProcessKey) -> Result<Details, DetailsError> {
+        self.asked.lock().unwrap().push(key.pid);
+        match self.failure.lock().unwrap().clone() {
+            Some(failure) => Err(failure),
+            None => Ok(Details {
+                command_line: format!("run\n{}", key.pid).into(),
+                is_32_bit: true,
+            }),
+        }
+    }
+}
+
 struct Test<'a> {
     world: World,
+    details: Arc<FakeDetails>,
     /// GPUI's test scheduler panics when another thread wakes it. So the wakes of the collector
     /// stop here, and [`Self::wait_until`] passes them on.
     wakes: Receiver<()>,
@@ -109,19 +130,22 @@ impl<'a> Test<'a> {
         let world = World::default();
         world.set(processes);
         let Feed { collector, wakes } = Feed::start(world.open(), FAST).unwrap();
+        let details = Arc::new(FakeDetails::default());
+        let known = details.clone();
         let (passed_on, received) = async_channel::bounded(1);
         let feed = Feed {
             collector,
             wakes: received,
         };
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut view = TaskManager::new(feed, window, cx);
+            let mut view = TaskManager::new(feed, known, window, cx);
             view.table.set_layout(Layout::Flat);
             view.table.sort_by(Column::WorkingSet);
             view
         });
         let mut test = Self {
             world,
+            details,
             wakes,
             passed_on,
             view,
@@ -470,6 +494,63 @@ fn other_errors_keep_the_last_numbers(cx: &mut TestAppContext) {
     test.world.failure.lock().unwrap().take();
     test.wait_until(|view| view.problem.is_none());
     assert!(test.cx.debug_bounds("warning").is_none());
+}
+
+fn command_line(test: &Test) -> Option<String> {
+    test.view.read_with(test.cx, |view, _| {
+        view.answer.as_ref()?.command_line.clone()
+    })
+}
+
+#[gpui::test(iterations = 20)]
+fn late_details_of_another_process_are_dropped(cx: &mut TestAppContext) {
+    let test = Test::new(three(), cx);
+    test.view.update(test.cx, |view, cx| {
+        for pid in [1, 2] {
+            view.table.select(Some(key(pid)));
+            view.read_details(cx);
+        }
+    });
+    test.cx.run_until_parked();
+    assert_eq!(command_line(&test).as_deref(), Some("run\u{fffd}2"));
+}
+
+#[gpui::test]
+fn details_are_read_once_per_selection(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.click("row-0");
+    let first = test.view.read_with(test.cx, |view, _| view.shown);
+    test.wait_until(|view| view.shown > first + 10);
+    let asked = test.details.asked.lock().unwrap().len();
+    assert_eq!(asked, 1);
+}
+
+#[gpui::test]
+fn says_why_details_are_missing(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    for (line, failure, text) in [
+        (
+            "row-0",
+            DetailsError::NeedsAdministrator,
+            "Cần quyền Administrator",
+        ),
+        ("row-1", DetailsError::Protected, "Được Windows bảo vệ"),
+        ("row-2", DetailsError::Gone, "Tiến trình đã thoát"),
+    ] {
+        *test.details.failure.lock().unwrap() = Some(failure);
+        test.click(line);
+        assert_eq!(command_line(&test).as_deref(), Some(text));
+    }
+}
+
+#[gpui::test]
+fn nothing_is_read_about_an_unselected_process(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.click("row-0");
+    test.world.set(three()[1..].to_vec());
+    test.wait_until(|view| view.table.lines().len() == 2);
+    assert_eq!(command_line(&test), None);
+    assert_eq!(test.details.asked.lock().unwrap().len(), 1);
 }
 
 #[gpui::test]

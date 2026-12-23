@@ -6,6 +6,8 @@
 mod app;
 #[cfg(windows)]
 mod control;
+#[cfg(windows)]
+mod details;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod format;
 #[cfg(windows)]

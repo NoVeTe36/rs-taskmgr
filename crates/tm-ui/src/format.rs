@@ -1,4 +1,7 @@
-//! Numbers as text, the Vietnamese way: a comma before the decimals.
+//! Numbers as text, the Vietnamese way: a comma before the decimals. And text from other programs,
+//! made safe to show.
+
+use std::ffi::OsStr;
 
 use tm_core::{DiskRate, SystemRow};
 
@@ -8,6 +11,39 @@ pub const NOTHING: &str = "–";
 const KB: f64 = 1024.0;
 const MB: f64 = KB * 1024.0;
 const GB: f64 = MB * 1024.0;
+
+/// The first `limit` characters of a text that another program chose.
+///
+/// Characters that break the line or change the direction of the text become `\u{fffd}`, so that a
+/// name cannot pass for another one.
+#[must_use]
+pub fn shown_text(text: &OsStr, limit: usize) -> String {
+    let text = text.to_string_lossy();
+    let mut characters = text.chars();
+    let mut shown: String = characters
+        .by_ref()
+        .take(limit)
+        .map(|character| {
+            if is_unsafe(character) {
+                '\u{fffd}'
+            } else {
+                character
+            }
+        })
+        .collect();
+    if characters.next().is_some() {
+        shown.push('…');
+    }
+    shown
+}
+
+fn is_unsafe(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+}
 
 #[must_use]
 pub fn percent(value: Option<f32>) -> String {
@@ -94,6 +130,25 @@ mod tests {
     use tm_core::{Memory, NetworkRate};
 
     use super::*;
+
+    #[test]
+    fn shown_text_replaces_control_characters() {
+        let text = "a\nb\0c\td\u{202e}gpj.exe\u{2066}\u{200f}\u{2028}\u{7f}\u{85}";
+        assert_eq!(
+            shown_text(OsStr::new(text), 100),
+            "a\u{fffd}b\u{fffd}c\u{fffd}d\u{fffd}gpj.exe".to_owned() + &"\u{fffd}".repeat(5)
+        );
+        let harmless = "Tiến trình 日本 👩‍💻 \"C:\\Program Files\\a.exe\" --x";
+        assert_eq!(shown_text(OsStr::new(harmless), 100), harmless);
+    }
+
+    #[test]
+    fn shown_text_stops_at_the_limit() {
+        let long = "ế".repeat(32_000);
+        let shown = shown_text(OsStr::new(&long), 4096);
+        assert_eq!(shown, "ế".repeat(4096) + "…");
+        assert_eq!(shown_text(OsStr::new("abc"), 3), "abc");
+    }
 
     #[test]
     fn missing_numbers_show_a_dash() {

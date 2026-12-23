@@ -14,6 +14,7 @@ use gpui::{
 use tm_collector::{Collector, OpenSource, Pace, ProcessDetails, SourceError};
 
 use crate::control::button;
+use crate::details::Answer;
 use crate::input::{self, Changed, TextInput};
 use crate::list::{self, Grab};
 use crate::overview;
@@ -89,6 +90,7 @@ pub enum UiError {
 ///
 /// If the window or the sampling thread cannot be started.
 pub fn run(services: Services) -> Result<(), UiError> {
+    let details = services.details;
     let feed =
         Feed::start(services.open_source, FIRST_RHYTHM.pace()).map_err(UiError::Collector)?;
 
@@ -111,7 +113,7 @@ pub fn run(services: Services) -> Result<(), UiError> {
             ..WindowOptions::default()
         };
         let opening = cx.open_window(options, |window, cx| {
-            cx.new(|cx| TaskManager::new(feed, window, cx))
+            cx.new(|cx| TaskManager::new(feed, details, window, cx))
         });
         cx.spawn(async move |cx| {
             if let Err(error) = opening.await {
@@ -160,6 +162,9 @@ pub(crate) struct TaskManager {
     stale: Option<u64>,
     /// Measures `stale`. Replaced, and so started again, by each snapshot.
     aging: Task<()>,
+    pub(crate) details: Arc<dyn ProcessDetails>,
+    /// About the selected line, if that is a process.
+    pub(crate) answer: Option<Answer>,
     filter: Entity<TextInput>,
     pub(crate) scroll: UniformListScrollHandle,
     pub(crate) list_focus: FocusHandle,
@@ -172,7 +177,12 @@ pub(crate) struct TaskManager {
 }
 
 impl TaskManager {
-    fn new(feed: Feed, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        feed: Feed,
+        details: Arc<dyn ProcessDetails>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let Feed { collector, wakes } = feed;
         let list_focus = cx.focus_handle().tab_index(0).tab_stop(true);
         window.focus(&list_focus, cx);
@@ -189,6 +199,8 @@ impl TaskManager {
             collector,
             table: Table::new(),
             shown: 0,
+            details,
+            answer: None,
             problem: None,
             rhythm: FIRST_RHYTHM,
             visibility: WindowVisibility::Visible,
@@ -333,6 +345,8 @@ impl TaskManager {
 impl Render for TaskManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window.appearance());
+        // Here, because everything that can change the selection ends in a new frame.
+        self.read_details(cx);
         div()
             .size_full()
             .flex()
@@ -368,7 +382,8 @@ impl Render for TaskManager {
                     .child(overview::render(self.table.system(), theme))
                     .child(self.render_toolbar(theme, cx))
                     .children(self.render_warning(theme))
-                    .child(self.render_list(theme, cx)),
+                    .child(self.render_list(theme, cx))
+                    .child(self.render_details(theme)),
             })
     }
 }
