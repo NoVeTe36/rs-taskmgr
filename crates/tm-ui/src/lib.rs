@@ -4,6 +4,20 @@
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod control;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod format;
+#[cfg(windows)]
+mod list;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod scrollbar;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod table;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod text;
+#[cfg(windows)]
+mod theme;
 
 #[cfg(windows)]
 pub use app::{Services, UiError, run};

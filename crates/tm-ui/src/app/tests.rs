@@ -1,0 +1,310 @@
+use std::ffi::OsStr;
+use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::Instant;
+
+use gpui::{Entity, Modifiers, MouseButton, ScrollStrategy, TestAppContext, VisualTestContext};
+use tm_collector::{SourceError, SystemSource};
+use tm_core::{Column, ProcessKey, RawProcess, RawSample};
+
+use super::*;
+use crate::table::{Item, Layout};
+
+const PATIENCE: Duration = Duration::from_secs(10);
+const FAST: Pace = Pace::Every(Duration::from_millis(10));
+
+/// What the source of a test finds from now on.
+#[derive(Clone, Default)]
+struct World(Arc<Mutex<Vec<RawProcess>>>);
+
+impl World {
+    fn set(&self, processes: Vec<RawProcess>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = processes;
+    }
+
+    fn open(&self) -> OpenSource {
+        let source = FakeSource {
+            world: self.clone(),
+            started: Instant::now(),
+        };
+        Box::new(|| Ok(Box::new(source)))
+    }
+}
+
+struct FakeSource {
+    world: World,
+    started: Instant,
+}
+
+impl SystemSource for FakeSource {
+    fn sample(&mut self, sample: &mut RawSample) -> Result<(), SourceError> {
+        *sample = RawSample {
+            at: self.started.elapsed(),
+            processes: self
+                .world
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+            ..RawSample::default()
+        };
+        Ok(())
+    }
+}
+
+fn process(pid: u32, parent_pid: u32, name: &str, working_set: u64) -> RawProcess {
+    RawProcess {
+        key: ProcessKey {
+            pid,
+            created: pid.into(),
+        },
+        parent_pid,
+        name: OsStr::new(name).into(),
+        image_path: None,
+        cpu_time: 0,
+        working_set,
+        private_bytes: 0,
+        read_bytes: 0,
+        write_bytes: 0,
+    }
+}
+
+fn key(pid: u32) -> Item {
+    Item::Process(ProcessKey {
+        pid,
+        created: pid.into(),
+    })
+}
+
+struct Test<'a> {
+    world: World,
+    /// GPUI's test scheduler panics when another thread wakes it. So the wakes of the collector
+    /// stop here, and [`Self::wait_until`] passes them on.
+    wakes: Receiver<()>,
+    passed_on: async_channel::Sender<()>,
+    view: Entity<TaskManager>,
+    cx: &'a mut VisualTestContext,
+}
+
+impl<'a> Test<'a> {
+    /// A window with these processes, one line each, the largest working set first.
+    fn new(processes: Vec<RawProcess>, cx: &'a mut TestAppContext) -> Self {
+        cx.update(bind_keys);
+        let world = World::default();
+        world.set(processes);
+        let Feed { collector, wakes } = Feed::start(world.open(), FAST).unwrap();
+        let (passed_on, received) = async_channel::bounded(1);
+        let feed = Feed {
+            collector,
+            wakes: received,
+        };
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = TaskManager::new(feed, window, cx);
+            view.table.set_layout(Layout::Flat);
+            view.table.sort_by(Column::WorkingSet);
+            view
+        });
+        let mut test = Self {
+            world,
+            wakes,
+            passed_on,
+            view,
+            cx,
+        };
+        test.wait_until(|view| view.shown > 0);
+        test
+    }
+
+    /// Lets the window work until `done`. The collector runs on a real thread, in real time.
+    fn wait_until(&mut self, done: impl Fn(&TaskManager) -> bool) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if self.wakes.try_recv().is_ok() {
+                let _ = self.passed_on.try_send(());
+            }
+            self.cx.run_until_parked();
+            if self.view.read_with(self.cx, |view, _| done(view)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "nothing happened");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn change(&mut self, processes: Vec<RawProcess>) {
+        let first = processes[0].clone();
+        self.world.set(processes);
+        self.wait_until(|view| {
+            view.collector.latest().is_some_and(|latest| {
+                latest.seq == view.shown && latest.processes[0].working_set == first.working_set
+            })
+        });
+    }
+
+    fn selected(&self) -> Option<Item> {
+        self.view
+            .read_with(self.cx, |view, _| view.table.selected().cloned())
+    }
+
+    fn lines(&self) -> usize {
+        self.view
+            .read_with(self.cx, |view, _| view.table.lines().len())
+    }
+
+    fn center(&mut self, selector: &'static str) -> gpui::Point<gpui::Pixels> {
+        self.cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not on the screen"))
+            .center()
+    }
+
+    fn click(&mut self, selector: &'static str) {
+        let position = self.center(selector);
+        self.cx.simulate_click(position, Modifiers::default());
+    }
+}
+
+fn three() -> Vec<RawProcess> {
+    vec![
+        process(1, 0, "a.exe", 3000),
+        process(2, 1, "b.exe", 2000),
+        process(3, 1, "c.exe", 1000),
+    ]
+}
+
+fn many() -> Vec<RawProcess> {
+    (1..=200)
+        .map(|pid| process(pid, 0, "x.exe", u64::from(1000 - pid)))
+        .collect()
+}
+
+#[gpui::test]
+fn shows_new_snapshot_without_input(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    assert_eq!(test.lines(), 3);
+    test.world.set(three()[..2].to_vec());
+    test.wait_until(|view| view.table.lines().len() == 2);
+    assert!(test.cx.debug_bounds("row-1").is_some());
+    assert!(test.cx.debug_bounds("row-2").is_none());
+}
+
+#[test]
+fn burst_of_snapshots_leaves_one_wake() {
+    let world = World::default();
+    let feed = Feed::start(world.open(), FAST).unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while feed.collector.latest().is_none_or(|latest| latest.seq < 10) {
+        assert!(Instant::now() < deadline, "no snapshots");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(feed.wakes.len(), 1);
+}
+
+#[gpui::test]
+fn press_selects_the_process_under_the_pointer(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    let position = test.center("row-0");
+    let none = Modifiers::default();
+    test.cx
+        .simulate_mouse_down(position, MouseButton::Left, none);
+    let mut turned = three();
+    turned[0].working_set = 1;
+    test.change(turned);
+    test.cx.simulate_mouse_up(position, MouseButton::Left, none);
+    assert_eq!(test.selected(), Some(key(1)));
+    test.view.read_with(test.cx, |view, _| {
+        assert_eq!(view.table.selected_line(), Some(2));
+    });
+}
+
+#[gpui::test]
+fn arrow_keys_move_the_selection(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    for (keys, pid) in [
+        ("down", 1),
+        ("down", 2),
+        ("end", 3),
+        ("up", 2),
+        ("home", 1),
+        ("pagedown", 3),
+        ("pageup", 1),
+    ] {
+        test.cx.simulate_keystrokes(keys);
+        assert_eq!(test.selected(), Some(key(pid)), "{keys}");
+    }
+    test.view
+        .update(test.cx, |view, _| view.table.set_layout(Layout::Tree));
+    test.cx.simulate_keystrokes("left");
+    assert_eq!(test.lines(), 1);
+    test.cx.simulate_keystrokes("right");
+    assert_eq!(test.lines(), 3);
+}
+
+#[gpui::test]
+fn page_keys_move_by_what_fits(cx: &mut TestAppContext) {
+    let mut test = Test::new(many(), cx);
+    test.cx.simulate_keystrokes("home pagedown");
+    let line = test
+        .view
+        .read_with(test.cx, |view, _| view.table.selected_line());
+    assert!(
+        line.is_some_and(|line| (5..100).contains(&line)),
+        "{line:?}"
+    );
+    test.cx.simulate_keystrokes("end");
+    assert!(test.cx.debug_bounds("row-199").is_some(), "not scrolled");
+    assert!(test.cx.debug_bounds("row-0").is_none());
+}
+
+#[gpui::test]
+fn header_click_sorts(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.click("header-PrivateBytes");
+    let sort = |test: &Test| test.view.read_with(test.cx, |view, _| view.table.sort());
+    assert_eq!(sort(&test).column, Column::PrivateBytes);
+    assert!(sort(&test).descending);
+    test.click("header-PrivateBytes");
+    assert!(!sort(&test).descending);
+}
+
+#[gpui::test]
+fn arrow_closes_a_line_without_selecting_it(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.view.update(test.cx, |view, cx| {
+        view.table.set_layout(Layout::Tree);
+        cx.notify();
+    });
+    test.click("arrow-0");
+    assert_eq!(test.lines(), 1);
+    assert_eq!(test.selected(), None);
+}
+
+#[gpui::test]
+fn dragging_the_thumb_scrolls(cx: &mut TestAppContext) {
+    let mut test = Test::new(many(), cx);
+    // The thumb needs the height of the list, known after the first frame.
+    test.cx.update(|window, _| window.refresh());
+    let start = test.center("thumb");
+    let end = start + gpui::point(px(0.0), px(5000.0));
+    let none = Modifiers::default();
+    test.cx.simulate_mouse_down(start, MouseButton::Left, none);
+    test.cx.simulate_mouse_move(end, MouseButton::Left, none);
+    test.cx.simulate_mouse_up(end, MouseButton::Left, none);
+    assert!(test.cx.debug_bounds("row-199").is_some());
+    assert_eq!(test.selected(), None);
+}
+
+#[gpui::test]
+fn snapshots_do_not_scroll_the_list(cx: &mut TestAppContext) {
+    let mut test = Test::new(many(), cx);
+    test.cx.simulate_keystrokes("down");
+    test.view.update(test.cx, |view, cx| {
+        view.scroll.scroll_to_item(150, ScrollStrategy::Top);
+        cx.notify();
+    });
+    let mut changed = many();
+    changed[0].working_set = 1;
+    test.change(changed);
+    assert!(test.cx.debug_bounds("row-150").is_some());
+    assert_eq!(test.selected(), Some(key(1)));
+}
