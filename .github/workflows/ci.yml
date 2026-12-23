@@ -22,12 +22,15 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
+      - run: |
+          New-Item -ItemType Directory out
+          Copy-Item target/release/rs-taskmgr.exe, target/release/tm-bench.exe out
+        shell: pwsh
       - run: ci/smoke.ps1 -Exe target/release/rs-taskmgr.exe -Out out
         shell: pwsh
       # The feature that measures the window. A second program: the first one stays as people get it.
       - run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          Copy-Item target/release/rs-taskmgr.exe, target/release/tm-bench.exe out
           cargo clippy --locked --all-targets --features tm-app/measure -- -D warnings
           cargo build --locked --release -p tm-app --features measure
           Copy-Item target/release/rs-taskmgr.exe out/rs-taskmgr-measure.exe
