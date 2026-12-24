@@ -25,7 +25,13 @@ mod process;
 #[cfg(windows)]
 mod processes;
 #[cfg(windows)]
+mod registry;
+#[cfg(windows)]
+mod shortcut;
+#[cfg(windows)]
 mod source;
+#[cfg(windows)]
+mod startup;
 #[cfg(windows)]
 mod system;
 
@@ -43,3 +49,5 @@ pub use icon::WindowsIcons;
 pub use message::show_error;
 #[cfg(windows)]
 pub use source::WindowsSource;
+#[cfg(windows)]
+pub use startup::WindowsStartup;
