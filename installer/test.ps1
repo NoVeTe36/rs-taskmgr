@@ -68,11 +68,14 @@ Assert 'nothing is on the desktop' (-not (Test-Path $links[1]))
 # SYSTEM, Administrators, TrustedInstaller, and whoever made the file, who was one of them.
 $trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', 'S-1-3-0'
 foreach ($path in $usual, "$usual/rs-taskmgr.exe") {
-    $others = (Get-Acl $path).Access | Where-Object {
-        $_.AccessControlType -eq 'Allow' -and
-        $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -notin $trusted -and
-        ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]'Write, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership')
+    $sid = [Security.Principal.SecurityIdentifier]
+    # Write, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership, and the generic forms.
+    $changes = 0x116 -bor 0x10000 -bor 0x40 -bor 0x40000 -bor 0x80000 -bor 0x50000000
+    $others = (Get-Acl $path).GetAccessRules($true, $true, $sid) | Where-Object {
+        $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $trusted -and
+        ([int]$_.FileSystemRights -band $changes)
     }
+    $others
     Assert "only administrators can change $path" (-not $others)
 }
 
