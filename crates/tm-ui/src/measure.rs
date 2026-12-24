@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{App, Entity, Window, point, px};
@@ -12,10 +13,23 @@ use crate::table::Layout;
 /// Fast enough that every frame shows other lines.
 const SCROLL_PER_FRAME: f32 = 90.0;
 
+/// The steps of the start that are done, in the order in which they were.
+static REACHED: Mutex<Vec<(&str, SystemTime)>> = Mutex::new(Vec::new());
+
+/// Notes that a step of the start is done. Only the first time counts.
+pub fn reached(step: &'static str) {
+    let now = SystemTime::now();
+    let mut steps = REACHED.lock().unwrap_or_else(PoisonError::into_inner);
+    if steps.iter().all(|(done, _)| *done != step) {
+        steps.push((step, now));
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Measured {
-    /// When the first frame with processes in it was done.
-    pub list_shown: Option<SystemTime>,
+    /// What the start had done, and when. The last one is `list`: the first frame with processes
+    /// in it.
+    pub steps: Vec<(&'static str, SystemTime)>,
     /// From each frame to the next one, while the list scrolled.
     pub frames: Vec<Duration>,
 }
@@ -41,13 +55,18 @@ fn wait_for_list(
     window: &mut Window,
 ) {
     window.on_next_frame(move |window, cx| {
+        reached("frame");
         if view.read(cx).table.lines().is_empty() {
             wait_for_list(view, results, scroll, window);
             return;
         }
         // The lines are known, but the frame with them comes only now.
         window.on_next_frame(move |window, cx| {
-            results.borrow_mut().list_shown = Some(SystemTime::now());
+            reached("list");
+            results
+                .borrow_mut()
+                .steps
+                .clone_from(&REACHED.lock().unwrap_or_else(PoisonError::into_inner));
             view.update(cx, |view, cx| {
                 view.table.set_layout(Layout::Flat);
                 cx.notify();

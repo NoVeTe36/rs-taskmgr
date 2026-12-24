@@ -5,7 +5,7 @@ use std::net::{TcpListener, UdpSocket};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use tm_bench::process::{BenchError, sample};
+use tm_bench::process::{BenchError, Process, cycle_clock, sample};
 
 const WINDOW: Duration = Duration::from_millis(200);
 
@@ -61,6 +61,31 @@ fn a_busy_thread_is_about_one_core() {
         .cpu_percent;
     busy.join().unwrap();
     assert!(cpu > 50.0, "{cpu}");
+}
+
+#[test]
+fn cycles_name_the_busy_thread() {
+    let process = Process::open(std::process::id()).unwrap();
+    let busy = std::thread::Builder::new().name("busy".into());
+    let busy = busy.spawn(|| {
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end {
+            std::hint::spin_loop();
+        }
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let used = || {
+        let threads = process.threads().unwrap();
+        threads.into_values().find(|(name, _)| name == "busy")
+    };
+    let (clock, before) = (cycle_clock(), used().unwrap().1);
+    let whole_before = process.cycles().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let share = (used().unwrap().1 - before) as f64 / (cycle_clock() - clock) as f64;
+    let whole = process.cycles().unwrap() - whole_before;
+    busy.unwrap().join().unwrap();
+    assert!((0.5..1.1).contains(&share), "{share}");
+    assert!(whole > 0);
 }
 
 #[test]

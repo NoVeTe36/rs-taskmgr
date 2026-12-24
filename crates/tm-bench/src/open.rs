@@ -1,7 +1,8 @@
-//! Reads what the window, built with the feature `measure`, writes about itself: whole numbers of
-//! microseconds, one on each line. First when the list was there, since 1970, then the time of each
-//! frame.
+//! Reads what the window, built with the feature `measure`, writes about itself: a line for each
+//! step of the start, its name and when it was done, in microseconds since 1970. Then a line for each
+//! frame, with its time in microseconds.
 
+use std::fmt::Write;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -9,34 +10,73 @@ use anyhow::{Context, Result};
 
 use crate::timing::Timing;
 
-/// From the start of the program to the frame with the list, over `runs` starts.
-///
-/// `start` runs the window, which writes to the given file, and returns after it has closed.
-///
-/// # Errors
-///
-/// If a run fails, writes no numbers, or `runs` is 0.
-pub fn time_to_list(runs: u32, mut start: impl FnMut(&Path) -> Result<()>) -> Result<Timing> {
-    let mut times = Vec::new();
-    for _ in 0..runs {
-        let started = SystemTime::now();
-        let (shown, _) = run(&mut start)?;
-        let time = shown.duration_since(started);
-        times.push(time.context("the list was there before the start: the clock was changed")?);
+/// The step that ends the start: the frame with the list.
+const LAST_STEP: &str = "list";
+
+/// How long the steps of each start took, all counted from the start of the program.
+#[derive(Debug)]
+pub struct Starts(Vec<Vec<(String, Duration)>>);
+
+impl Starts {
+    /// Starts the window `runs` times.
+    ///
+    /// `start` runs the window, which writes to the given file, and returns after it has closed.
+    ///
+    /// # Errors
+    ///
+    /// If a run fails, or writes something else than expected.
+    pub fn run(runs: u32, mut start: impl FnMut(&Path) -> Result<()>) -> Result<Self> {
+        let mut all = Vec::new();
+        for _ in 0..runs {
+            let started = SystemTime::now();
+            let steps = run(&mut start)?.steps.into_iter().map(|(step, done)| {
+                let time = done.duration_since(started);
+                let time = time.with_context(|| {
+                    format!("\"{step}\" was done before the start: the clock was changed")
+                })?;
+                Ok((step, time))
+            });
+            all.push(steps.collect::<Result<_>>()?);
+        }
+        Ok(Self(all))
     }
-    Timing::from_times(times).context("--runs must be at least 1")
+
+    /// The time until the list was there. `None` without a run.
+    pub fn time_to_list(&self) -> Option<Timing> {
+        let lists = self.0.iter().filter_map(|steps| Some(steps.last()?.1));
+        Timing::from_times(lists.collect())
+    }
+
+    /// A line for each run, in the order of the runs, so that a slow first one shows.
+    pub fn to_text(&self) -> String {
+        let mut text = String::new();
+        for (number, steps) in self.0.iter().enumerate() {
+            let _ = write!(text, "run {}:", number + 1);
+            for (step, time) in steps {
+                let _ = write!(text, " {step} {:.0} ms", time.as_secs_f64() * 1000.0);
+            }
+            text.push('\n');
+        }
+        text
+    }
 }
 
 /// The time of each frame of one run.
 ///
 /// # Errors
 ///
-/// If the run fails or writes no numbers.
+/// If the run fails or writes something else than expected.
 pub fn frames(start: impl FnOnce(&Path) -> Result<()>) -> Result<Vec<Duration>> {
-    Ok(run(start)?.1)
+    Ok(run(start)?.frames)
 }
 
-fn run(start: impl FnOnce(&Path) -> Result<()>) -> Result<(SystemTime, Vec<Duration>)> {
+struct Written {
+    /// Ends with [`LAST_STEP`].
+    steps: Vec<(String, SystemTime)>,
+    frames: Vec<Duration>,
+}
+
+fn run(start: impl FnOnce(&Path) -> Result<()>) -> Result<Written> {
     let out = std::env::temp_dir().join(format!("tm-bench-{}.txt", std::process::id()));
     // A file left by another run must not count as the result of this one.
     let _ = std::fs::remove_file(&out);
@@ -44,14 +84,31 @@ fn run(start: impl FnOnce(&Path) -> Result<()>) -> Result<(SystemTime, Vec<Durat
         std::fs::read_to_string(&out).with_context(|| format!("cannot read {}", out.display()))
     });
     let _ = std::fs::remove_file(&out);
-    let numbers: Vec<u64> = result?
-        .lines()
-        .map(str::parse)
-        .collect::<Result<_, _>>()
-        .context("the window wrote something else than numbers")?;
-    let (shown, frames) = numbers.split_first().context("the window wrote nothing")?;
-    let frames = frames.iter().copied().map(Duration::from_micros).collect();
-    Ok((UNIX_EPOCH + Duration::from_micros(*shown), frames))
+    parse(&result?)
+}
+
+fn parse(text: &str) -> Result<Written> {
+    let mut written = Written {
+        steps: Vec::new(),
+        frames: Vec::new(),
+    };
+    for line in text.lines() {
+        let micros = |number: &str| {
+            let number = number.parse().map(Duration::from_micros);
+            number.with_context(|| format!("the window wrote \"{line}\""))
+        };
+        match line.split_once(' ') {
+            Some((step, done)) => {
+                let done = UNIX_EPOCH + micros(done)?;
+                written.steps.push((step.to_owned(), done));
+            }
+            None => written.frames.push(micros(line)?),
+        }
+    }
+    match written.steps.last() {
+        Some((step, _)) if step == LAST_STEP => Ok(written),
+        _ => anyhow::bail!("the window did not say when the list was there"),
+    }
 }
 
 #[cfg(test)]
@@ -75,35 +132,42 @@ mod tests {
     }
 
     #[test]
-    fn time_to_list_counts_from_each_start() {
+    fn steps_count_from_each_start() {
         let _guard = ONE_AT_A_TIME.lock();
         let mut runs = 0;
-        let timing = time_to_list(3, |out| {
+        let starts = Starts::run(3, |out| {
             runs += 1;
-            fs::write(out, micros_from_now(runs * 1_000_000).to_string())?;
-            Ok(())
+            let (main, list) = (micros_from_now(500_000), micros_from_now(runs * 1_000_000));
+            Ok(fs::write(out, format!("main {main}\nlist {list}\n"))?)
         })
         .unwrap();
+        let timing = starts.time_to_list().unwrap();
         assert_eq!(runs, 3);
         let near = |time: Duration, seconds: f64| (time.as_secs_f64() - seconds).abs() < 0.5;
         assert!(near(timing.p50, 2.0) && near(timing.max, 3.0), "{timing:?}");
+        let text = starts.to_text();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[2].starts_with("run 3: main 5"), "{text}");
+        assert!(lines[2].contains(" ms list 30"), "{text}");
     }
 
     #[test]
-    fn frames_come_after_the_first_line() {
+    fn frames_come_after_the_steps() {
         let _guard = ONE_AT_A_TIME.lock();
-        let frames = frames(|out| Ok(fs::write(out, "5\n16000\n17000")?)).unwrap();
+        let frames = frames(|out| Ok(fs::write(out, "main 3\nlist 5\n16000\n17000")?)).unwrap();
         assert_eq!(frames, [16_000, 17_000].map(Duration::from_micros));
     }
 
     #[test]
     fn failed_runs_are_errors() {
         let _guard = ONE_AT_A_TIME.lock();
-        assert!(time_to_list(0, |_| Ok(())).is_err());
+        assert!(Starts::run(1, |_| bail!("no window")).is_err());
         assert!(frames(|_| bail!("no window")).is_err());
         assert!(frames(|_| Ok(())).is_err(), "no file");
         assert!(frames(|out| Ok(fs::write(out, "")?)).is_err());
-        assert!(frames(|out| Ok(fs::write(out, "x")?)).is_err());
+        assert!(frames(|out| Ok(fs::write(out, "list 5\nx")?)).is_err());
+        assert!(frames(|out| Ok(fs::write(out, "main 5\n16000")?)).is_err());
         // Nor does an earlier file count.
         assert!(frames(|_| Ok(())).is_err());
     }

@@ -39,13 +39,15 @@ fn child() {
         }
         "parent" => {
             ready();
-            // Keeps starting children, each of which ends by itself if the test forgets it.
+            // Starts children as fast as it can, each of which ends by itself if the test forgets it.
+            // Without a limit, a slow machine drowns in them.
             let mut children = Vec::new();
-            loop {
+            while children.len() < 40 {
                 let mut child = std::process::Command::new(std::env::current_exe().unwrap());
                 child.args(["child", "--exact"]).env(ROLE, "short");
                 children.push(child.stdout(std::process::Stdio::null()).spawn().unwrap());
             }
+            std::thread::sleep(Duration::from_secs(20));
         }
         "short" => std::thread::sleep(Duration::from_secs(20)),
         "window" => {
@@ -152,7 +154,7 @@ fn tree_is_scanned_again() {
 fn tree_leaves_out_the_spared() {
     let mut parent = Running::start("parent");
     let key = parent.key();
-    // It goes on starting children, so there can always be one more.
+    // It may still be starting children, so there can be one more.
     let left = WindowsControl::new().terminate_tree(key, &[key.pid]);
     let is_late = |left: &Left| left.key != key && left.error == ControlError::StillRunning;
     assert!(left.iter().all(is_late), "{left:?}");

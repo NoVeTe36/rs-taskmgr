@@ -48,43 +48,49 @@ impl Options {
         Ok(Some(options))
     }
 
-    /// Writes whole numbers of microseconds, one on each line: when the list was there, since 1970,
-    /// and then the time of each frame.
+    /// Writes a line for each step of the start, its name and when it was done, in microseconds
+    /// since 1970. Then a line for each frame, with its time in microseconds.
     pub fn run(self, mut services: Services) -> Result<()> {
-        if self.stall_source {
-            let open = services.open_source;
-            services.open_source = Box::new(|| {
-                Ok(Box::new(Stalling {
-                    source: open()?,
-                    left: SAMPLES_BEFORE_THE_STALL,
-                }))
-            });
-        }
+        let open = services.open_source;
+        services.open_source = Box::new(move || {
+            let source = open()?;
+            tm_ui::reached("source");
+            Ok(Box::new(Measuring {
+                source,
+                left: self.stall_source.then_some(SAMPLES_BEFORE_THE_STALL),
+            }))
+        });
         let measured = tm_ui::run_measured(services, self.scroll)?;
-        let shown = measured.list_shown.context("the list never appeared")?;
-        let mut text = shown.duration_since(UNIX_EPOCH)?.as_micros().to_string();
+        let mut text = String::new();
+        for (step, done) in measured.steps {
+            let done = done.duration_since(UNIX_EPOCH)?.as_micros();
+            writeln!(text, "{step} {done}")?;
+        }
         for frame in measured.frames {
-            write!(text, "\n{}", frame.as_micros())?;
+            writeln!(text, "{}", frame.as_micros())?;
         }
         std::fs::write(&self.out, text)
             .with_context(|| format!("cannot write {}", self.out.display()))
     }
 }
 
-/// Works at first, and then never answers again.
-struct Stalling {
+/// Notes the first sample. Can work at first, and then never answer again.
+struct Measuring {
     source: Box<dyn SystemSource>,
-    left: u32,
+    /// How many samples are left before the stall, if there is to be one.
+    left: Option<u32>,
 }
 
-impl SystemSource for Stalling {
+impl SystemSource for Measuring {
     fn sample(&mut self, sample: &mut RawSample) -> Result<(), SourceError> {
-        if self.left == 0 {
+        if self.left == Some(0) {
             loop {
                 std::thread::park();
             }
         }
-        self.left -= 1;
-        self.source.sample(sample)
+        self.left = self.left.map(|left| left - 1);
+        let result = self.source.sample(sample);
+        tm_ui::reached("sample");
+        result
     }
 }

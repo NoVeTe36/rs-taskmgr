@@ -39,6 +39,8 @@ function Send-Keys([string]$Keys) {
 
 "$env:NUMBER_OF_PROCESSORS logical processors, $((Get-Process).Count) processes" |
     Tee-Object (Join-Path $Out 'machine.txt')
+# Before the window, which may wake up an adapter that sleeps.
+Invoke-Bench 'gpus' @('gpus')
 $app = Start-Process (Join-Path $Bin 'rs-taskmgr.exe') -PassThru
 $cover = $null
 try {
