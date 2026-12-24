@@ -492,7 +492,7 @@ impl TaskManager {
                 .debug_selector(|| "warning".into())
                 .role(Role::Status)
                 .aria_label(warning.join(" "))
-                .px_3()
+                .px_5()
                 .py_1()
                 .bg(theme.warning)
                 .child(warning.join(" "))

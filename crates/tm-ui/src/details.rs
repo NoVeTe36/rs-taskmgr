@@ -102,7 +102,7 @@ impl TaskManager {
             .flex_none()
             .h(px(HEIGHT))
             .overflow_y_scroll()
-            .px_3()
+            .px_5()
             .py_1()
             .bg(theme.panel)
             .border_t_1()

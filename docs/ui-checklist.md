@@ -8,7 +8,8 @@ Phần máy không tự thử được, khoảng 20 phút. Ghi "đạt" hoặc �
    thứ. Trong danh sách, phím mũi tên đọc tên tiến trình và vị trí. Để yên 10 giây: Narrator không được
    đọc lại số liệu sau mỗi lần cập nhật. Bấm Ctrl+Win+Enter để tắt.
 3. **Sáng và tối.** Đổi trong Settings > Personalization > Colors khi app đang mở. App phải đổi theo ngay,
-   mọi chữ vẫn đọc rõ.
+   mọi chữ vẫn đọc rõ. Cột trái phải pha nhẹ màu hình nền (Mica), không được đen kịt; tắt Transparency
+   effects thì nó thành một màu. Kéo cửa sổ hẹp lại: cột trái chỉ còn icon.
 4. **Hai màn hình khác tỷ lệ.** Kéo cửa sổ qua lại. Chữ phải nét, cỡ chữ hợp với màn hình.
 5. **So với Task Manager gốc.** Mở cả hai, so CPU và RAM toàn máy. CPU có thể lệch vài phần trăm: app này
    tính thời gian bận, bản gốc tính cả xung nhịp. Cột RAM của bản gốc là phần riêng, cột Working Set ở đây
@@ -26,9 +27,12 @@ Phần máy không tự thử được, khoảng 20 phút. Ghi "đạt" hoặc �
    ở hộp của Windows: app chỉ báo đã hủy, không có gì bị dừng. Thử lại và bấm Yes: đúng Notepad đó dừng.
 9. **Icon.** Icon phải giống Task Manager gốc, kể cả app từ Microsoft Store như Calculator. Cuộn nhanh:
    chữ và cột không nhảy khi icon hiện ra.
-10. **Biểu đồ.** Bốn đường CPU, RAM, đĩa, mạng chạy từ phải sang trái. Bấm tạm dừng nửa phút rồi chạy
-    tiếp: đường phải đứt ở đoạn dừng.
-11. **Khởi động cùng Windows** (khoảng 5 phút). Mở tab "Khởi động cùng Windows" và trang Startup apps của
+10. **Trang Hiệu năng.** Mỗi phần của máy có một thẻ: CPU, RAM, từng ổ đĩa, mạng, từng GPU. Đường chạy từ
+    phải sang trái. Bấm Tạm dừng nửa phút rồi chạy tiếp: đường phải đứt ở đoạn dừng.
+    - Mở trang Performance của Task Manager gốc bên cạnh: ổ đĩa phải cùng số và cùng chữ cái, GPU cùng tên.
+      Mức dùng GPU, bộ nhớ và nhiệt độ gần bằng nhau; mở một video để thấy GPU tăng ở cả hai bên.
+    - Thứ tự GPU có thể khác bản gốc.
+11. **Khởi động cùng Windows** (khoảng 5 phút). Mở trang "Khởi động cùng Windows" và trang Startup apps của
     Task Manager gốc cạnh nhau. App từ Microsoft Store chỉ có ở bản gốc.
     - Cùng một app phải cùng trạng thái Bật hoặc Tắt ở hai bên.
     - Chọn một app "Của bạn" không quan trọng, bấm Space để tắt. Mở lại trang Startup apps của bản gốc: nó
