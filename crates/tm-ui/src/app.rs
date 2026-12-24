@@ -13,6 +13,7 @@ use gpui::{
 };
 use tm_collector::{
     Collector, OpenIcons, OpenSource, Pace, ProcessControl, ProcessDetails, SourceError,
+    StartupStore,
 };
 
 use tm_core::History;
@@ -26,6 +27,7 @@ use crate::input::{self, Changed, TextInput};
 use crate::list::{self, Grab};
 use crate::menu::{self, Menu};
 use crate::overview;
+use crate::startup::{self, OpenSettings, StartupPage, StartupServices};
 use crate::table::{Layout, Table};
 use crate::text;
 use crate::theme::Theme;
@@ -56,6 +58,12 @@ impl Rhythm {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Page {
+    Processes,
+    Startup,
+}
+
 const FIRST_RHYTHM: Rhythm = Rhythm::TwoSeconds;
 /// So many rests without a new snapshot mean that the source is stuck.
 const PATIENT_RESTS: u32 = 3;
@@ -80,17 +88,25 @@ fn bind_keys(cx: &mut App) {
     input::bind_keys(cx);
     list::bind_keys(cx);
     menu::bind_keys(cx);
+    startup::bind_keys(cx);
 }
 
 /// What the window needs from the platform.
 pub struct Services {
     pub open_source: OpenSource,
+    pub open_icons: OpenIcons,
+    pub platform: Platform,
+}
+
+/// What the window asks for when the user does something.
+pub struct Platform {
     pub details: Arc<dyn ProcessDetails>,
     pub control: Arc<dyn ProcessControl>,
     pub locate: Locate,
+    pub startup: Arc<dyn StartupStore>,
+    pub open_startup_settings: OpenSettings,
     /// `None` in a program that has administrator rights already.
     pub elevation: Option<Arc<dyn Elevation>>,
-    pub open_icons: OpenIcons,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -117,11 +133,8 @@ pub(crate) fn start(
 ) -> Result<(), UiError> {
     let Services {
         open_source,
-        details,
-        control,
-        locate,
-        elevation,
         open_icons,
+        platform,
     } = services;
     let feed = Feed::start(open_source, FIRST_RHYTHM.pace()).map_err(UiError::Thread)?;
 
@@ -152,11 +165,7 @@ pub(crate) fn start(
             ..WindowOptions::default()
         };
         let opening = cx.open_window(options, |window, cx| {
-            let view = cx.new(|cx| {
-                let mut view = TaskManager::new(feed, icons, details, control, locate, window, cx);
-                view.elevation = elevation;
-                view
-            });
+            let view = cx.new(|cx| TaskManager::new(feed, icons, platform, window, cx));
             #[cfg(feature = "measure")]
             crate::measure::reached("window");
             opened(&view, window, cx);
@@ -196,6 +205,8 @@ impl Feed {
 }
 
 pub(crate) struct TaskManager {
+    pub(crate) page: Page,
+    startup: Entity<StartupPage>,
     collector: Collector,
     pub(crate) table: Table,
     history: History,
@@ -229,7 +240,8 @@ pub(crate) struct TaskManager {
     pub(crate) menu: Option<Menu>,
     pub(crate) menu_focus: FocusHandle,
     filter: Entity<TextInput>,
-    pub(crate) icons: Icons,
+    /// Shared with the other pages.
+    pub(crate) icons: Rc<RefCell<Icons>>,
     pub(crate) scroll: UniformListScrollHandle,
     pub(crate) list_focus: FocusHandle,
     pub(crate) grab: Option<Grab>,
@@ -245,13 +257,27 @@ impl TaskManager {
     fn new(
         feed: Feed,
         (icons, found): (Icons, Receiver<Found>),
-        details: Arc<dyn ProcessDetails>,
-        control: Arc<dyn ProcessControl>,
-        locate: Locate,
+        platform: Platform,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let Feed { collector, wakes } = feed;
+        let Platform {
+            details,
+            control,
+            locate,
+            startup,
+            open_startup_settings,
+            elevation,
+        } = platform;
+        let icons = Rc::new(RefCell::new(icons));
+        let services = StartupServices {
+            store: startup,
+            locate: locate.clone(),
+            elevation: elevation.clone(),
+            open_settings: open_startup_settings,
+        };
+        let startup = cx.new(|cx| StartupPage::new(services, icons.clone(), cx));
         let list_focus = cx.focus_handle().tab_index(0).tab_stop(true);
         window.focus(&list_focus, cx);
         let filter = cx.new(|cx| TextInput::new(text::FILTER, cx));
@@ -270,7 +296,8 @@ impl TaskManager {
                     for icon in
                         std::iter::once(first).chain(std::iter::from_fn(|| found.try_recv().ok()))
                     {
-                        for gone in this.icons.keep(icon) {
+                        let gone = this.icons.borrow_mut().keep(icon);
+                        for gone in gone {
                             cx.drop_image(gone, None);
                         }
                     }
@@ -282,6 +309,8 @@ impl TaskManager {
             }
         });
         Self {
+            page: Page::Processes,
+            startup,
             collector,
             table: Table::new(),
             history: History::default(),
@@ -292,7 +321,7 @@ impl TaskManager {
             answer: None,
             control,
             locate,
-            elevation: None,
+            elevation,
             earlier: Vec::new(),
             last_action: 0,
             restarting: Task::ready(()),
@@ -340,6 +369,25 @@ impl TaskManager {
             self.watch_age(cx);
         }
         self.problem = self.collector.error();
+        // The other page shows none of this.
+        if self.page == Page::Processes {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn go_to_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = page;
+        self.menu = None;
+        self.apply_pace(cx);
+        match page {
+            Page::Processes => {
+                self.startup.update(cx, |startup, _| startup.close());
+                window.focus(&self.list_focus, cx);
+            }
+            Page::Startup => self
+                .startup
+                .update(cx, |startup, cx| startup.open(window, cx)),
+        }
         cx.notify();
     }
 
@@ -350,7 +398,8 @@ impl TaskManager {
     }
 
     fn pace(&self) -> Pace {
-        if self.visibility.is_visible() {
+        // Numbers that nobody sees cost as much as others.
+        if self.visibility.is_visible() && self.page == Page::Processes {
             self.rhythm.pace()
         } else {
             Pace::Paused
@@ -413,6 +462,33 @@ impl TaskManager {
         })
     }
 
+    fn render_pages(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let pages = [Page::Processes, Page::Startup].map(|page| {
+            let name = text::page(page);
+            let chosen = self.page == page;
+            button(name, name, theme)
+                .debug_selector(|| format!("page-{page:?}"))
+                .aria_toggled(chosen.into())
+                .px_3()
+                .py_1()
+                .when(chosen, |button| button.bg(theme.selected))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.go_to_page(page, window, cx);
+                }))
+                .child(name)
+        });
+        div()
+            .flex_none()
+            .flex()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .bg(theme.panel)
+            .border_b_1()
+            .border_color(theme.border)
+            .children(pages)
+    }
+
     fn render_toolbar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let layouts = [Layout::Apps, Layout::Tree, Layout::Flat].map(|layout| {
             let name = text::layout(layout);
@@ -458,7 +534,9 @@ impl Render for TaskManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window.appearance());
         // Here, because everything that can change the selection ends in a new frame.
-        self.read_details(cx);
+        if self.page == Page::Processes {
+            self.read_details(cx);
+        }
         div()
             .relative()
             .size_full()
@@ -484,7 +562,9 @@ impl Render for TaskManager {
                     window.focus(&this.list_focus, cx);
                 }
             }))
+            .child(self.render_pages(theme, cx))
             .map(|view| match self.problem.as_deref() {
+                _ if self.page == Page::Startup => view.child(self.startup.clone()),
                 // Numbers that may be wrong are worse than none.
                 Some(problem @ SourceError::Unsupported { .. }) => {
                     view.child(message(text::problem(problem)))

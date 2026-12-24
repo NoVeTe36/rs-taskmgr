@@ -1,12 +1,17 @@
 //! One action with administrator rights, in a run of its own that ends right after it.
 //!
-//! `--act <what> --process <pid>:<created> …` is all that such a run takes: no paths, no names.
-//! It shows no window, and tells what came of it only by its exit code.
+//! `--act <what> --process <pid>:<created> …` is all that such a run takes, or what is said in
+//! [`startup`]: no paths, no programs. It shows no window, and tells what came of it only by its exit code.
+
+mod startup;
 
 use std::process::ExitCode;
 
-use tm_collector::{Closing, ControlError, ElevateError, Priority, ProcessControl};
-use tm_core::{ProcessKey, is_system};
+use tm_collector::{
+    Closing, ControlError, ElevateError, Priority, ProcessControl, StartupError, StartupKey,
+    StartupStore,
+};
+use tm_core::{ProcessKey, Switch, is_system};
 use tm_ui::{Answer, Elevation, MOST_ELEVATED, Verb};
 use tm_win::run_elevated;
 
@@ -37,6 +42,9 @@ const ALL_DONE: u8 = 0;
 const SOME_LEFT: u8 = 1;
 const STRANGE_ARGUMENTS: u8 = 2;
 const NO_WINDOW: u8 = 3;
+
+/// What Windows says about a name that is too long.
+const TOO_LONG: i32 = 0x8007_00CE_u32.cast_signed();
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Request {
@@ -123,9 +131,11 @@ fn parse_process([name, value]: &[String; 2]) -> Option<ProcessKey> {
 }
 
 /// Does what the arguments say, if this is such a run. `None` for a normal start.
-pub fn run(control: &dyn ProcessControl) -> Option<ExitCode> {
+pub fn run(control: &dyn ProcessControl, store: &dyn StartupStore) -> Option<ExitCode> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    if arguments.first()? != ACT {
+    let first = arguments.first()?;
+    let is_startup = first == startup::STARTUP;
+    if first != ACT && !is_startup {
         return None;
     }
     let own: Vec<_> = [Some(std::process::id()), tm_win::parent_id()]
@@ -134,6 +144,11 @@ pub fn run(control: &dyn ProcessControl) -> Option<ExitCode> {
         .collect();
     let texts = arguments.into_iter().map(|argument| argument.into_string());
     let texts: Option<Vec<_>> = texts.map(Result::ok).collect();
+    if is_startup {
+        let request = texts.and_then(|texts| startup::Request::from_arguments(&texts));
+        let code = request.map_or(STRANGE_ARGUMENTS, |request| request.perform(store));
+        return Some(code.into());
+    }
     let request = texts.and_then(|texts| Request::from_arguments(&texts));
     Some(ExitCode::from(match request {
         None => STRANGE_ARGUMENTS,
@@ -168,6 +183,24 @@ impl Elevation for Relaunch {
             Ok(NO_WINDOW) => Answer::NoWindow,
             _ => Answer::Broken,
         })
+    }
+
+    fn switch_startup(
+        &self,
+        key: &StartupKey,
+        switch: Switch,
+    ) -> Result<Result<(), StartupError>, ElevateError> {
+        let request = startup::Request {
+            key: key.clone(),
+            switch,
+        };
+        let Some(arguments) = request.to_arguments() else {
+            return Err(ElevateError::Windows {
+                call: "ShellExecuteExW",
+                code: TOO_LONG,
+            });
+        };
+        Ok(startup::result(run_elevated(&arguments)?.wait()?))
     }
 
     fn restart(&self) -> Result<(), ElevateError> {

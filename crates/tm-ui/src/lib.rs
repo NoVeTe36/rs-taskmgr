@@ -30,6 +30,8 @@ mod menu;
 mod overview;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod scrollbar;
+#[cfg(windows)]
+mod startup;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod table;
 #[cfg(windows)]
@@ -40,6 +42,8 @@ mod theme;
 #[cfg(windows)]
 pub use actions::{Answer, Elevation, Locate, MOST_ELEVATED, Verb};
 #[cfg(windows)]
-pub use app::{Services, UiError, run};
+pub use app::{Platform, Services, UiError, run};
 #[cfg(all(windows, feature = "measure"))]
 pub use measure::{Measured, reached, run_measured};
+#[cfg(windows)]
+pub use startup::OpenSettings;

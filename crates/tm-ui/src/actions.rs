@@ -11,10 +11,12 @@ use std::time::Duration;
 
 use async_channel::Receiver;
 use gpui::{AnyElement, AsyncWindowContext, Context, Role, Task, Window, div, prelude::*};
-use tm_collector::{Closing, ControlError, ElevateError, Left, Priority, ProcessControl};
-use tm_core::{ProcessKey, Target, targets};
+use tm_collector::{
+    Closing, ControlError, ElevateError, Left, Priority, ProcessControl, StartupError, StartupKey,
+};
+use tm_core::{ProcessKey, Switch, Target, targets};
 
-use crate::app::TaskManager;
+use crate::app::{Page, TaskManager};
 use crate::control::button;
 use crate::format::shown_text;
 use crate::table::Subject;
@@ -54,6 +56,19 @@ pub trait Elevation: Send + Sync {
     ///
     /// [`ElevateError::Cancelled`] if the user said no.
     fn act(&self, verb: Verb, keys: &[ProcessKey]) -> Result<Answer, ElevateError>;
+
+    /// Turns one startup entry on or off, for every user of the computer.
+    ///
+    /// The inner result is what the elevated run found.
+    ///
+    /// # Errors
+    ///
+    /// [`ElevateError::Cancelled`] if the user said no.
+    fn switch_startup(
+        &self,
+        key: &StartupKey,
+        switch: Switch,
+    ) -> Result<Result<(), StartupError>, ElevateError>;
 
     /// Opens a second window that has administrator rights.
     ///
@@ -439,6 +454,7 @@ impl TaskManager {
 
     fn finish(&mut self, id: u64, after: After, window: &mut Window, cx: &mut Context<Self>) {
         let is_in_front = self.action.as_ref().is_some_and(|action| action.id == id);
+        let is_seen = is_in_front && self.page == Page::Processes;
         let mut all = self.action.iter_mut().chain(&mut self.earlier);
         let Some(action) = all.find(|action| action.id == id) else {
             return;
@@ -455,7 +471,7 @@ impl TaskManager {
                 State::StillOpen
             }
             // A question that comes up out of nowhere could get an answer meant for the list.
-            After::Ask if !is_in_front => State::StillOpen,
+            After::Ask if !is_seen => State::StillOpen,
             After::Ask => {
                 action.verb = Verb::End;
                 State::Asking
