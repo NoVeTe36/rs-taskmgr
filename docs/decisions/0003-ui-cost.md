@@ -64,8 +64,8 @@ numbers of one machine cannot be compared with those of the owner's PC, only wit
   400 and the window after about 435. GPUI starts the first adapter that Windows lists, the GTX 1650. Its device
   takes 287 to 329 ms the first time in a process; that of the Iris Xe takes 49 to 51. The very first start of
   the new program took 1,585 ms until `main`, perhaps because Defender scanned it, which was not looked into.
-- **Nothing else from that run counts.** Windows was locked, so nothing was drawn. In those 10 minutes at a
-  2 second pace, memory had a median of 20.4 MB and the handles ended where they began (680).
+- **Nothing else from that run counts.** Windows was locked, so nothing was drawn. At a 2 second
+  pace, memory had a median of 20.4 MB and the handles ended where they began (680).
 
 ## What is left
 
