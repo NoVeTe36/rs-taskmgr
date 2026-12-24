@@ -16,25 +16,27 @@ pub enum Series {
     Cpu,
     /// Percent of the memory in use.
     Memory,
-    /// Bytes read and written per second, on every disk.
-    Disk,
+    /// Percent of the time that the disk with this number was busy.
+    Disk(u32),
     /// Bytes received and sent per second.
     Network,
+    /// Percent of the busiest engine of the graphics adapter with this LUID.
+    Gpu(u64),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Sample {
     at: Duration,
     cpu: Option<f32>,
     memory: Option<f32>,
-    disk: Option<f32>,
     network: Option<f32>,
+    disks: Vec<(u32, f32)>,
+    gpus: Vec<(u64, f32)>,
 }
 
 impl Sample {
     fn new(at: Duration, system: &SystemRow) -> Self {
         let memory = system.memory.filter(|memory| memory.total > 0);
-        let disks = system.disks.as_deref();
         Self {
             at,
             cpu: system.cpu_percent,
@@ -42,15 +44,20 @@ impl Sample {
                 let used = memory.total.saturating_sub(memory.available);
                 (used as f64 / memory.total as f64 * 100.0) as f32
             }),
-            disk: disks.map(|disks| {
-                let rates = disks
-                    .iter()
-                    .map(|disk| disk.read_per_sec as f32 + disk.write_per_sec as f32);
-                rates.sum()
-            }),
             network: system
                 .network
                 .map(|network| network.received_per_sec as f32 + network.sent_per_sec as f32),
+            disks: system
+                .disks
+                .iter()
+                .flatten()
+                .map(|disk| (disk.id, disk.busy_percent))
+                .collect(),
+            gpus: system
+                .gpus
+                .iter()
+                .filter_map(|gpu| Some((gpu.luid, gpu.busy_percent?)))
+                .collect(),
         }
     }
 
@@ -58,10 +65,16 @@ impl Sample {
         match series {
             Series::Cpu => self.cpu,
             Series::Memory => self.memory,
-            Series::Disk => self.disk,
             Series::Network => self.network,
+            Series::Disk(id) => value_of(&self.disks, id),
+            Series::Gpu(luid) => value_of(&self.gpus, luid),
         }
     }
+}
+
+fn value_of<Id: PartialEq>(values: &[(Id, f32)], id: Id) -> Option<f32> {
+    let of_id = values.iter().find(|(known, _)| *known == id);
+    of_id.map(|(_, value)| *value)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -112,7 +125,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DiskRate, Memory, NetworkRate};
+    use crate::{DiskRate, GpuLoad, GpuMemory, Memory, NetworkRate};
 
     const fn seconds(seconds: u64) -> Duration {
         Duration::from_secs(seconds)
@@ -169,11 +182,19 @@ mod tests {
 
     #[test]
     fn every_series_has_its_own_numbers() {
-        let disk = |id| DiskRate {
+        let disk = |id, busy_percent| DiskRate {
             id,
             read_per_sec: 100,
             write_per_sec: 50,
-            busy_percent: 0.0,
+            busy_percent,
+        };
+        let gpu = |luid, busy_percent| GpuLoad {
+            luid,
+            name: "GPU".into(),
+            busy_percent,
+            dedicated: GpuMemory::default(),
+            shared: GpuMemory::default(),
+            temperature: None,
         };
         let system = SystemRow {
             cpu_percent: Some(7.0),
@@ -184,18 +205,24 @@ mod tests {
                 commit_used: 0,
                 commit_limit: 0,
             }),
-            disks: Some(vec![disk(0), disk(1)]),
+            disks: Some(vec![disk(0, 30.0), disk(2, 20.0)]),
             network: Some(NetworkRate {
                 received_per_sec: 3,
                 sent_per_sec: 4,
             }),
+            volumes: Vec::new(),
+            gpus: vec![gpu(5, Some(60.0)), gpu(6, None)],
         };
         let mut history = History::default();
         history.push(seconds(1), &system);
         let largest = |series| history.largest(series, seconds(1));
         assert_eq!(largest(Series::Cpu), 7.0);
         assert_eq!(largest(Series::Memory), 75.0);
-        assert_eq!(largest(Series::Disk), 300.0);
+        assert_eq!(largest(Series::Disk(0)), 30.0);
+        assert_eq!(largest(Series::Disk(2)), 20.0);
+        assert_eq!(largest(Series::Disk(1)), 0.0);
+        assert_eq!(largest(Series::Gpu(5)), 60.0);
+        assert_eq!(largest(Series::Gpu(6)), 0.0);
         assert_eq!(largest(Series::Network), 7.0);
         assert_eq!(History::default().largest(Series::Cpu, seconds(1)), 0.0);
     }

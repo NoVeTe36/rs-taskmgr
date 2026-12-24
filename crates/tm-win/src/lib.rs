@@ -12,6 +12,8 @@ mod elevate;
 #[cfg(windows)]
 mod explorer;
 #[cfg(windows)]
+mod gpu;
+#[cfg(windows)]
 mod icon;
 #[cfg(windows)]
 mod message;
@@ -34,6 +36,8 @@ mod source;
 mod startup;
 #[cfg(windows)]
 mod system;
+#[cfg(windows)]
+mod version;
 
 #[cfg(windows)]
 pub use control::WindowsControl;
@@ -51,3 +55,5 @@ pub use message::show_error;
 pub use source::WindowsSource;
 #[cfg(windows)]
 pub use startup::WindowsStartup;
+#[cfg(windows)]
+pub use version::has_mica;

@@ -74,13 +74,21 @@ fn write_overview(text: &mut String, snapshot: &Snapshot) -> std::fmt::Result {
         None => writeln!(text, "Disk     -")?,
         Some(disks) => {
             for disk in disks {
+                let volumes = system
+                    .volumes
+                    .iter()
+                    .filter(|volume| volume.disk == disk.id);
+                let letters: String = volumes
+                    .map(|volume| format!(" {}:", volume.letter))
+                    .collect();
                 writeln!(
                     text,
-                    "Disk {}   {:.0} % busy, read {} MB/s, write {} MB/s",
+                    "Disk {}   {:.0} % busy, read {} MB/s, write {} MB/s{}",
                     disk.id,
                     disk.busy_percent,
                     megabytes(disk.read_per_sec),
-                    megabytes(disk.write_per_sec)
+                    megabytes(disk.write_per_sec),
+                    letters
                 )?;
             }
         }
@@ -92,7 +100,24 @@ fn write_overview(text: &mut String, snapshot: &Snapshot) -> std::fmt::Result {
             megabytes(network.sent_per_sec)
         )
     });
-    writeln!(text, "Network  {}", or_dash(network))
+    writeln!(text, "Network  {}", or_dash(network))?;
+    for gpu in &system.gpus {
+        writeln!(
+            text,
+            "GPU      {} % busy, own memory {} of {} MB, shared {} of {} MB, {} °C, {}",
+            or_dash(gpu.busy_percent.map(|busy| format!("{busy:.0}"))),
+            megabytes(gpu.dedicated.used),
+            megabytes(gpu.dedicated.total),
+            megabytes(gpu.shared.used),
+            megabytes(gpu.shared.total),
+            or_dash(
+                gpu.temperature
+                    .map(|tenths| format!("{:.1}", f64::from(tenths) / 10.0))
+            ),
+            gpu.name
+        )?;
+    }
+    Ok(())
 }
 
 fn write_processes(text: &mut String, snapshot: &Snapshot, options: Options) -> std::fmt::Result {
@@ -131,7 +156,10 @@ fn or_dash(text: Option<String>) -> String {
 mod tests {
     use std::ffi::OsStr;
 
-    use tm_core::{DiskRate, Folded, Memory, NetworkRate, ProcessKey, ProcessRow, SystemRow};
+    use tm_core::{
+        DiskRate, Folded, GpuLoad, GpuMemory, Memory, NetworkRate, ProcessKey, ProcessRow,
+        SystemRow, Volume,
+    };
 
     use super::*;
 
@@ -185,14 +213,43 @@ mod tests {
                     busy_percent: 3.0,
                 }]),
                 network: Some(NetworkRate::default()),
+                volumes: vec![
+                    Volume {
+                        letter: 'C',
+                        disk: 1,
+                    },
+                    Volume {
+                        letter: 'D',
+                        disk: 0,
+                    },
+                    Volume {
+                        letter: 'E',
+                        disk: 1,
+                    },
+                ],
+                gpus: vec![GpuLoad {
+                    luid: 1,
+                    name: "Card".into(),
+                    busy_percent: Some(7.0),
+                    dedicated: GpuMemory {
+                        used: 1 << 20,
+                        total: 4 << 20,
+                    },
+                    shared: GpuMemory {
+                        used: 0,
+                        total: 8 << 20,
+                    },
+                    temperature: Some(455),
+                }],
             },
             ..Snapshot::default()
         };
         let expected = "\
 CPU      12.5 %, cores: 25 0
 Memory   12.0 of 16.0 GB, commit 10.0 of 20.0 GB
-Disk 1   3 % busy, read 2.0 MB/s, write 0.0 MB/s
+Disk 1   3 % busy, read 2.0 MB/s, write 0.0 MB/s C: E:
 Network  received 0.0 MB/s, sent 0.0 MB/s
+GPU      7 % busy, own memory 1.0 of 4.0 MB, shared 0.0 of 8.0 MB, 45.5 °C, Card
 
     PID  CPU %  Memory MB Private MB  I/O MB/s  Name
      12    7.2        3.0        1.0       0.5  busy.exe
@@ -205,7 +262,7 @@ Network  received 0.0 MB/s, sent 0.0 MB/s
             render(&snapshot, Options { top: 1, ..options })
                 .lines()
                 .count(),
-            7
+            8
         );
     }
 

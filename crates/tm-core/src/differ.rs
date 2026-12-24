@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::folded::Folded;
-use crate::sample::{ProcessKey, RawAdapter, RawCore, RawDisk, RawProcess, RawSample};
-use crate::snapshot::{Change, DiskRate, NetworkRate, ProcessRow, Snapshot, SystemRow};
+use crate::sample::{ProcessKey, RawAdapter, RawCore, RawDisk, RawGpu, RawProcess, RawSample};
+use crate::snapshot::{Change, DiskRate, GpuLoad, NetworkRate, ProcessRow, Snapshot, SystemRow};
 use crate::tree::find_parents;
 
 /// Samples further apart than this give no rates: the computer was probably asleep between them.
@@ -96,6 +96,8 @@ impl Differ {
         let (before, now) = (&self.previous.system, &sample.system);
         let mut row = SystemRow {
             memory: now.memory,
+            volumes: now.volumes.clone(),
+            gpus: gpu_loads(&before.gpus, &now.gpus, elapsed),
             ..SystemRow::default()
         };
         let Some(elapsed) = elapsed else {
@@ -188,6 +190,30 @@ fn network_rate(before: &[RawAdapter], now: &[RawAdapter], elapsed: Duration) ->
     }
 }
 
+/// All adapters of `now`. One that is not in `before` has no load yet.
+fn gpu_loads(before: &[RawGpu], now: &[RawGpu], elapsed: Option<Duration>) -> Vec<GpuLoad> {
+    let busy = |now: &RawGpu| {
+        let elapsed = elapsed?.as_nanos() as u64 / 100;
+        let before = before.iter().find(|before| before.luid == now.luid)?;
+        let engines = before.engines.iter().zip(&now.engines);
+        // Each engine can work all the time, so that a sum would pass 100 %.
+        let busiest = engines
+            .map(|(before, now)| now.saturating_sub(*before))
+            .max()?;
+        Some(percent(busiest, elapsed))
+    };
+    now.iter()
+        .map(|gpu| GpuLoad {
+            luid: gpu.luid,
+            name: gpu.name.clone(),
+            busy_percent: busy(gpu),
+            dedicated: gpu.dedicated,
+            shared: gpu.shared,
+            temperature: gpu.temperature,
+        })
+        .collect()
+}
+
 /// 0 when `total` is 0, and never more than 100: the counters are not read at the same instant.
 fn percent(part: u64, total: u64) -> f32 {
     if total == 0 {
@@ -205,7 +231,7 @@ mod tests {
     use std::ffi::OsStr;
 
     use super::*;
-    use crate::sample::RawSystem;
+    use crate::sample::{GpuMemory, RawSystem, Volume};
 
     const SECOND: u64 = 10_000_000;
     const MB: u64 = 1_000_000;
@@ -295,6 +321,59 @@ mod tests {
         assert_eq!(snapshot.change.removed, [ProcessKey { pid: 4, created: 1 }]);
         assert_eq!(snapshot.change.added, [ProcessKey { pid: 4, created: 9 }]);
         assert!(snapshot.change.changed.is_empty());
+    }
+
+    fn gpu(luid: u64, engines: &[u64]) -> RawGpu {
+        RawGpu {
+            luid,
+            name: "GPU".into(),
+            engines: engines.to_vec(),
+            dedicated: GpuMemory { used: 1, total: 4 },
+            shared: GpuMemory { used: 2, total: 8 },
+            temperature: Some(455),
+        }
+    }
+
+    fn gpu_busy(before: Vec<RawGpu>, now: Vec<RawGpu>) -> Vec<Option<f32>> {
+        let [mut first, mut second] = [sample(1, vec![]), sample(3, vec![])];
+        first.system.gpus = before;
+        second.system.gpus = now;
+        let system = last([first, second]).system;
+        system.gpus.iter().map(|gpu| gpu.busy_percent).collect()
+    }
+
+    #[test]
+    fn gpu_is_as_busy_as_its_busiest_engine() {
+        let before = vec![gpu(7, &[SECOND, 0, 5]), gpu(8, &[0])];
+        let now = vec![gpu(8, &[0]), gpu(7, &[2 * SECOND, SECOND / 2, 5])];
+        assert_eq!(gpu_busy(before, now), [Some(0.0), Some(50.0)]);
+    }
+
+    #[test]
+    fn gpu_without_a_past_has_memory_but_no_load() {
+        let mut only = sample(1, vec![]);
+        only.system.gpus = vec![gpu(7, &[1])];
+        let system = last([only]).system;
+        assert_eq!(system.gpus[0].busy_percent, None);
+        assert_eq!(system.gpus[0].dedicated, GpuMemory { used: 1, total: 4 });
+        assert_eq!(system.gpus[0].temperature, Some(455));
+        // Plugged in, without engines, or started again from 0.
+        assert_eq!(gpu_busy(vec![], vec![gpu(7, &[1])]), [None]);
+        assert_eq!(gpu_busy(vec![gpu(7, &[])], vec![gpu(7, &[])]), [None]);
+        assert_eq!(
+            gpu_busy(vec![gpu(7, &[9])], vec![gpu(7, &[1])]),
+            [Some(0.0)]
+        );
+    }
+
+    #[test]
+    fn drive_letters_are_passed_on() {
+        let mut only = sample(1, vec![]);
+        only.system.volumes = vec![Volume {
+            letter: 'C',
+            disk: 0,
+        }];
+        assert_eq!(last([only.clone()]).system.volumes, only.system.volumes);
     }
 
     #[test]
