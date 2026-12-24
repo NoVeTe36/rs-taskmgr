@@ -581,8 +581,8 @@ fn list_that_moves_under_a_press_is_not_switched(cx: &mut TestAppContext) {
     test.cx.simulate_mouse_down(position, button, modifiers);
     let page = test.view.read_with(test.cx, |view, _| view.startup.clone());
     page.update(test.cx, |page, cx| {
-        let first = page.rows.remove(0);
-        page.rows.push(first);
+        // Now the line of `Alpha`, which has a switch too.
+        page.rows.swap(0, 1);
         cx.notify();
     });
     test.cx.simulate_mouse_up(position, button, modifiers);

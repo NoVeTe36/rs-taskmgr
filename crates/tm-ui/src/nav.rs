@@ -18,8 +18,12 @@ pub(crate) fn has_room(window: &Window) -> bool {
 }
 
 impl TaskManager {
+    fn has_open_nav(&self, window: &Window) -> bool {
+        has_room(window) && self.nav_open
+    }
+
     pub(crate) fn nav_width(&self, window: &Window) -> Pixels {
-        if has_room(window) && self.nav_open {
+        if self.has_open_nav(window) {
             OPEN_WIDTH
         } else {
             CLOSED_WIDTH
@@ -32,8 +36,7 @@ impl TaskManager {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let has_room = has_room(window);
-        let is_open = has_room && self.nav_open;
+        let is_open = self.has_open_nav(window);
         let pages = [Page::Processes, Page::Performance, Page::Startup].map(|page| {
             let name = text::page(page);
             let chosen = self.page == page;
@@ -88,7 +91,7 @@ impl TaskManager {
             .gap_1()
             .px(px(6.0))
             .py_1()
-            .when(has_room, |nav| nav.child(toggle))
+            .when(has_room(window), |nav| nav.child(toggle))
             .children(pages)
     }
 }
