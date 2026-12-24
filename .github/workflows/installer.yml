@@ -1,0 +1,65 @@
+name: Installer
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+    # A tag always runs, whatever changed.
+    paths:
+      - .cargo/**
+      - .github/workflows/installer.yml
+      - installer/**
+      - crates/tm-app/build.rs
+      - crates/tm-app/res/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --release -p tm-app
+      - name: The tag must be the version of the program
+        if: github.ref_type == 'tag'
+        run: |
+          $version = (Get-Item target/release/rs-taskmgr.exe).VersionInfo.ProductVersion
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "tag $env:GITHUB_REF_NAME, but version $version" }
+      - run: |
+          $setup = installer/build.ps1 -Exe target/release/rs-taskmgr.exe -Out out | Tee-Object -Variable log | Select-Object -Last 1
+          $log
+          $hash = (Get-FileHash $setup).Hash.ToLower()
+          "$hash  $(Split-Path -Leaf $setup)" | Set-Content out/SHA256SUMS.txt
+          "SETUP=$setup" >> $env:GITHUB_ENV
+      - run: installer/test.ps1 -Exe target/release/rs-taskmgr.exe -Setup $env:SETUP
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: out
+          retention-days: 7
+
+  # Apart from the build, so that no third-party code runs where the repository can be changed.
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: gh run download "$GITHUB_RUN_ID" --name installer --dir out
+      - run: cd out && sha256sum --check SHA256SUMS.txt
+      # A draft: a person looks at it and publishes it.
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "rs-taskmgr $GITHUB_REF_NAME" out/*
