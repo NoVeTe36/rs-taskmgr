@@ -1,9 +1,11 @@
 //! Every word the window shows.
 
-use tm_collector::{ControlError, DetailsError, ElevateError, Priority, SourceError};
-use tm_core::Column;
+use tm_collector::{ControlError, DetailsError, ElevateError, Priority, SourceError, StartupError};
+use tm_core::{Column, StartupSource, Switch};
 
 use crate::actions::{Action, State, Verb};
+use crate::app::Page;
+use crate::startup::Refusal;
 use crate::table::Layout;
 
 pub const TITLE: &str = "rs-taskmgr";
@@ -99,6 +101,7 @@ pub const ELEVATE: &str = "Làm với quyền Administrator";
 pub const RESTART_ELEVATED: &str = "Mở lại với quyền Administrator";
 pub const DISMISS: &str = "Đóng thông báo";
 pub const CANCEL: &str = "Hủy";
+pub const LOCATE: &str = "Mở vị trí file";
 
 #[must_use]
 pub fn verb(verb: Verb) -> &'static str {
@@ -109,7 +112,7 @@ pub fn verb(verb: Verb) -> &'static str {
         Verb::Suspend => "Tạm dừng",
         Verb::Resume => "Chạy tiếp",
         Verb::Prioritise(_) => "Đổi mức ưu tiên",
-        Verb::Locate => "Mở vị trí file",
+        Verb::Locate => LOCATE,
     }
 }
 
@@ -159,12 +162,7 @@ pub fn action(action: &Action) -> Option<String> {
         State::Done => format!("{verb_name} {name}: xong."),
         State::Elevating => format!("{verb_name} {name}: đang chờ bạn trả lời Windows…"),
         State::Cancelled => "Đã hủy.".into(),
-        State::NotElevated(error) => match error {
-            ElevateError::Cancelled => "Đã hủy.".into(),
-            ElevateError::Windows { call, code } => {
-                format!("Không xin được quyền Administrator ({call}, mã 0x{code:08X}).")
-            }
-        },
+        State::NotElevated(error) => not_elevated(error),
         State::StillRefused => {
             format!("{verb_name} {name}: có quyền Administrator vẫn chưa xong với mọi tiến trình.")
         }
@@ -207,4 +205,132 @@ pub fn refusal(error: &ControlError) -> String {
         ControlError::StillRunning => "chưa thoát hẳn".into(),
         ControlError::Windows { call, code } => format!("{call}, mã 0x{code:08X}"),
     }
+}
+
+fn not_elevated(error: &ElevateError) -> String {
+    match error {
+        ElevateError::Cancelled => "Đã hủy.".into(),
+        ElevateError::Windows { call, code } => {
+            format!("Không xin được quyền Administrator ({call}, mã 0x{code:08X}).")
+        }
+    }
+}
+
+#[must_use]
+pub fn page(page: Page) -> &'static str {
+    match page {
+        Page::Processes => PROCESSES,
+        Page::Startup => STARTUP,
+    }
+}
+
+pub const STARTUP: &str = "Khởi động cùng Windows";
+pub const STARTUP_FILTER: &str = "Lọc theo tên (Ctrl+F)";
+pub const STARTUP_READING: &str = "Đang đọc danh sách…";
+pub const STARTUP_NOT_READ: &str = "Không đọc được danh sách vì app gặp lỗi. Bấm F5 để thử lại.";
+pub const NO_STARTUP: &str = "Danh sách trống.";
+pub const NO_STARTUP_MATCH: &str = "Không có app nào khớp";
+pub const STARTUP_NOTE: &str = "Chưa gồm app từ Microsoft Store và tác vụ của Task Scheduler. Bật, tắt có hiệu lực từ lần đăng nhập sau; app đang chạy không bị đóng.";
+pub const STARTUP_SETTINGS: &str = "Mở trong Cài đặt Windows";
+pub const SETTINGS_NOT_OPENED: &str = "Không mở được Cài đặt Windows";
+pub const NAME: &str = "Tên";
+pub const STATE: &str = "Trạng thái";
+pub const SOURCE: &str = "Nguồn";
+pub const PROGRAM: &str = "File chạy";
+/// The entry in the unnamed value of its registry key.
+pub const UNNAMED: &str = "(Mặc định)";
+
+#[must_use]
+pub fn switch(switch: Option<Switch>) -> &'static str {
+    match switch {
+        Some(Switch::On) => "Bật",
+        Some(Switch::Off) => "Tắt",
+        None => "Không rõ",
+    }
+}
+
+#[must_use]
+pub fn startup_source(source: StartupSource) -> &'static str {
+    match source {
+        StartupSource::User => "Của bạn",
+        StartupSource::UserFolder => "Thư mục Startup của bạn",
+        StartupSource::Machine => "🛡 Mọi người dùng",
+        StartupSource::Machine32 => "🛡 Mọi người dùng (32-bit)",
+        StartupSource::MachineFolder => "🛡 Thư mục Startup chung",
+    }
+}
+
+#[must_use]
+pub fn missing(path: &str) -> String {
+    format!("Không tìm thấy file: {path}")
+}
+
+#[must_use]
+pub fn remote(path: &str) -> String {
+    format!("{path} (không ở ổ đĩa của máy này, chưa kiểm tra)")
+}
+
+#[must_use]
+pub fn switching(name: &str, to: Switch, is_elevated: bool) -> String {
+    let what = if is_elevated {
+        "đang chờ bạn trả lời Windows…"
+    } else {
+        "đang làm…"
+    };
+    format!("{} {name}: {what}", switch(Some(to)))
+}
+
+#[must_use]
+pub fn switched(name: &str, to: Switch) -> String {
+    match to {
+        Switch::On => format!("Đã bật mục {name}, có hiệu lực từ lần đăng nhập sau."),
+        Switch::Off => format!("Đã tắt mục {name}, có hiệu lực từ lần đăng nhập sau."),
+    }
+}
+
+/// Why an entry is still as it was.
+#[must_use]
+pub fn not_switched(name: &str, refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::Elevate(error) => not_elevated(error),
+        Refusal::Broken => format!("Không đổi được {name} vì app gặp lỗi."),
+        Refusal::Startup(error) => match error {
+            StartupError::Already => {
+                format!("{name} vừa được đổi ở nơi khác, nên app này không ghi gì.")
+            }
+            StartupError::Gone => format!("{name} không còn trong danh sách khởi động."),
+            StartupError::Unknown => format!(
+                "Trạng thái của {name} không đọc được hoặc app này chưa hiểu, nên app không đổi."
+            ),
+            error => format!("Không đổi được {name} ({}).", startup_error(error)),
+        },
+    }
+}
+
+#[must_use]
+pub fn not_located(name: &str) -> String {
+    format!("Không mở được vị trí file của {name}")
+}
+
+fn startup_error(error: &StartupError) -> String {
+    match error {
+        StartupError::NeedsAdministrator => "cần quyền Administrator".into(),
+        StartupError::Already => "đã như vậy từ trước".into(),
+        StartupError::Gone => "không còn nữa".into(),
+        StartupError::Unknown => "trạng thái lạ".into(),
+        StartupError::NotKept => "Windows không giữ trạng thái mới".into(),
+        StartupError::Windows { call, code } => format!("{call}, mã 0x{code:08X}"),
+    }
+}
+
+/// The sources that are missing in the list, and why.
+#[must_use]
+pub fn unread(unread: &[(StartupSource, StartupError)]) -> String {
+    let sources = unread
+        .iter()
+        .map(|(source, error)| format!("{} ({})", startup_source(*source), startup_error(error)));
+    format!(
+        "Danh sách còn thiếu, chưa đọc được: {}.",
+        sources.collect::<Vec<_>>().join("; ")
+    )
 }

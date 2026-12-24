@@ -13,9 +13,9 @@ use crate::table::{Cells, Item, Line, Step};
 use crate::text;
 use crate::theme::Theme;
 
-const ROW_HEIGHT: Pixels = px(28.0);
+pub const ROW_HEIGHT: Pixels = px(28.0);
 const INDENT: f32 = 16.0;
-const ICON_SIZE: Pixels = px(16.0);
+pub const ICON_SIZE: Pixels = px(16.0);
 /// Deeper lines are not indented further, so that their names stay in the column.
 const DEEPEST_INDENT: u16 = 12;
 const SCROLLBAR_WIDTH: Pixels = px(12.0);
@@ -204,7 +204,7 @@ impl TaskManager {
 
         let arrow = self.render_arrow(position, line, &item, theme, cx);
         let program = self.table.program(position);
-        let icon = program.and_then(|(app, path)| self.icons.get(app, path));
+        let icon = program.and_then(|(app, path)| self.icons.borrow_mut().get(app, path));
         // Takes its place before it is there, so that the names stay in line.
         let icon = div()
             .debug_selector(|| format!("icon-{position}"))

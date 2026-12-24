@@ -55,3 +55,22 @@ fn acts_on_a_real_process() {
     let _ = child.kill();
     assert!(ended.is_some());
 }
+
+/// Only an entry that is not there: this run would change the computer that the test runs on.
+#[test]
+fn startup_run_leaves_what_it_does_not_find() {
+    let name: String = format!("rs-taskmgr test {}", std::process::id())
+        .encode_utf16()
+        .map(|unit| format!("{unit:04x}"))
+        .collect();
+    let run = |entry: &str| {
+        let mut program = Command::new(env!("CARGO_BIN_EXE_rs-taskmgr"));
+        program.args(["--startup", "off", entry]);
+        program.status().unwrap().code()
+    };
+    for source in ["machine", "machine-32", "machine-folder"] {
+        assert_eq!(run(&format!("{source}:{name}")), Some(12), "{source}");
+    }
+    assert_eq!(run(&format!("user:{name}")), Some(2));
+    assert_eq!(run("machine"), Some(2));
+}

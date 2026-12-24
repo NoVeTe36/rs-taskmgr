@@ -7,16 +7,18 @@ use std::thread;
 use gpui::{Entity, Modifiers, MouseButton, ScrollStrategy, TestAppContext, VisualTestContext};
 use tm_collector::{
     Closing, ControlError, Details, DetailsError, ElevateError, Icon, IconSource, Left, Priority,
-    SourceError, SystemSource,
+    SourceError, StartupError, StartupKey, SystemSource,
 };
 use tm_core::{
     Column, DiskRate, Memory, NetworkRate, ProcessKey, RawProcess, RawSample, Series, Snapshot,
-    SystemRow,
+    Switch, SystemRow,
 };
 
 use super::*;
 use crate::actions::{Answer, State, Verb};
 use crate::table::{Item, Layout};
+
+mod startup;
 
 const PATIENCE: Duration = Duration::from_secs(10);
 /// Time enough for a sample that must not come.
@@ -228,6 +230,7 @@ struct Test<'a> {
     control: Arc<FakeControl>,
     icons_asked: Arc<Mutex<Vec<String>>>,
     icons_hang: Arc<Mutex<()>>,
+    startup: Arc<startup::FakeStartup>,
     /// Files that were shown in their folder.
     located: Arc<Mutex<Vec<String>>>,
     /// GPUI's test scheduler panics when another thread wakes it. So the wakes of the collector
@@ -268,8 +271,19 @@ impl<'a> Test<'a> {
             collector,
             wakes: received,
         };
+        let startup = Arc::new(startup::FakeStartup::default());
+        let platform = Platform {
+            details: known,
+            control: controlling,
+            locate,
+            startup: startup.clone(),
+            open_startup_settings: startup.open_settings(),
+            elevation: Some(startup.clone()),
+        };
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut view = TaskManager::new(feed, icons, known, controlling, locate, window, cx);
+            let mut view = TaskManager::new(feed, icons, platform, window, cx);
+            // The tests of the table say themselves when there is one.
+            view.elevation = None;
             view.table.set_layout(Layout::Flat);
             view.table.sort_by(Column::WorkingSet);
             view
@@ -280,6 +294,7 @@ impl<'a> Test<'a> {
             control,
             icons_asked,
             icons_hang,
+            startup,
             located,
             wakes,
             passed_on,
@@ -1226,6 +1241,14 @@ impl Elevation for FakeElevation {
         self.answer.clone()
     }
 
+    fn switch_startup(
+        &self,
+        _: &StartupKey,
+        _: Switch,
+    ) -> Result<Result<(), StartupError>, ElevateError> {
+        unreachable!("not about a process")
+    }
+
     fn restart(&self) -> Result<(), ElevateError> {
         self.answer.clone().map(drop)
     }
@@ -1332,7 +1355,7 @@ fn icons(view: &mut TaskManager) -> usize {
     let programs: Vec<_> = programs.collect();
     let shown = programs
         .iter()
-        .filter_map(|(app, path)| view.icons.get(app, path));
+        .filter_map(|(app, path)| view.icons.borrow_mut().get(app, path));
     shown.count()
 }
 

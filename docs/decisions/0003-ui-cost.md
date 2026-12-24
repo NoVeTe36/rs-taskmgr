@@ -59,11 +59,15 @@ numbers of one machine cannot be compared with those of the owner's PC, only wit
   there was a window. The window came after 90 to 120 ms and the list after 145 to 180 ms. The rest is the start
   of the program, GPUI, the graphics driver and the window. Giving the list to the very first draw did not make
   it come sooner in any way that the runs could show, so that change was dropped.
-- **Not known: why the owner's PC needs 492 ms.** GPUI starts the first graphics adapter that Windows lists. If
-  that is the GTX 1650, its driver, or waking it up, may be what takes the time. `tm-bench gpus` times each
-  adapter, and `tm-bench open` now shows the steps of each start. Both have to run on that PC.
+- **The start on the owner's PC is mostly the graphics card.** Measured there on 2026-12-24, commit `7ffa291`:
+  the program reaches `main` after 93 to 100 ms, the platform after about 118, the graphics device after about
+  400 and the window after about 435. GPUI starts the first adapter that Windows lists, the GTX 1650. Its device
+  takes 287 to 329 ms the first time in a process; that of the Iris Xe takes 49 to 51. The very first start of
+  the new program took 1,585 ms until `main`, perhaps because Defender scanned it, which was not looked into.
+- **Nothing else from that run counts.** Windows was locked, so nothing was drawn. At a 2 second
+  pace, memory had a median of 20.4 MB and the handles ended where they began (680).
 
 ## What is left
 
-Run `tm-bench gpus` and `tm-bench open` on the owner's PC, measure its CPU in cycles, and compare with the
-original Task Manager.
+Try the start with the Iris Xe, and measure the CPU in cycles with the screen unlocked, both on the owner's PC.
+Compare with the original Task Manager.

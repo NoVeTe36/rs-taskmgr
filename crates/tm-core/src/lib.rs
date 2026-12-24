@@ -11,6 +11,7 @@ mod group;
 mod history;
 mod sample;
 mod snapshot;
+mod startup;
 mod targets;
 mod tree;
 mod view;
@@ -23,6 +24,7 @@ pub use sample::{
     Memory, ProcessKey, RawAdapter, RawCore, RawDisk, RawProcess, RawSample, RawSystem,
 };
 pub use snapshot::{Change, DiskRate, NetworkRate, ProcessRow, Snapshot, SystemRow};
+pub use startup::{StartupSource, Switch, programs, read_switch, write_switch};
 pub use targets::{Target, family, is_system, targets};
 pub use tree::find_parents;
 pub use view::{Column, Sort, TreeRow, arrange, arrange_tree};

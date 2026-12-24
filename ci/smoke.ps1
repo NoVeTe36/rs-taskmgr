@@ -1,18 +1,27 @@
-# Starts the program on the CI desktop, takes a picture, and closes it like a user would.
+# Starts the program on the CI desktop, takes a picture of each page, and closes it like a user would.
 param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Out | Out-Null
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
-$app = Start-Process $Exe -PassThru
-try {
-    Start-Sleep 10
+function Save-Screen([string]$Path) {
     $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $image = New-Object System.Drawing.Bitmap $area.Width, $area.Height
     $graphics = [System.Drawing.Graphics]::FromImage($image)
     $graphics.CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
-    $image.Save("$Out/start.png")
+    $image.Save($Path)
     $graphics.Dispose(); $image.Dispose()
+}
+
+$app = Start-Process $Exe -PassThru
+try {
+    Start-Sleep 10
+    Save-Screen "$Out/start.png"
+    # To the filter, back to the button of the page before it, and press that.
+    (New-Object -ComObject WScript.Shell).AppActivate($app.Id) | Out-Null
+    [System.Windows.Forms.SendKeys]::SendWait('^f+{TAB}{ENTER}')
+    Start-Sleep 3
+    Save-Screen "$Out/startup.png"
 
     $app.Refresh()
     if ($app.HasExited) { throw "the program stopped with exit code $($app.ExitCode)" }

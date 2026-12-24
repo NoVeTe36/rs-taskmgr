@@ -1,6 +1,6 @@
 # Kiểm tra giao diện bằng tay
 
-Phần máy không tự thử được, khoảng 15 phút. Ghi "đạt" hoặc điều bạn thấy khác.
+Phần máy không tự thử được, khoảng 20 phút. Ghi "đạt" hoặc điều bạn thấy khác.
 
 1. **Gõ tiếng Việt.** Mở `rs-taskmgr.exe`, bấm Ctrl+F, gõ "tiến trình" bằng Telex rồi bằng VNI, với bộ gõ
    bạn hay dùng. Chữ phải đúng dấu, không lặp, không mất chữ. Sửa một dấu ở giữa từ cũng phải đúng.
@@ -28,3 +28,11 @@ Phần máy không tự thử được, khoảng 15 phút. Ghi "đạt" hoặc �
    chữ và cột không nhảy khi icon hiện ra.
 10. **Biểu đồ.** Bốn đường CPU, RAM, đĩa, mạng chạy từ phải sang trái. Bấm tạm dừng nửa phút rồi chạy
     tiếp: đường phải đứt ở đoạn dừng.
+11. **Khởi động cùng Windows** (khoảng 5 phút). Mở tab "Khởi động cùng Windows" và trang Startup apps của
+    Task Manager gốc cạnh nhau. App từ Microsoft Store chỉ có ở bản gốc.
+    - Cùng một app phải cùng trạng thái Bật hoặc Tắt ở hai bên.
+    - Chọn một app "Của bạn" không quan trọng, bấm Space để tắt. Mở lại trang Startup apps của bản gốc: nó
+      phải là Disabled. Bật lại ở bản gốc, về app này bấm F5: phải thành Bật.
+    - Chọn một app "Mọi người dùng", bấm nút có khiên. Windows hỏi đúng một lần. Bấm No: app báo đã hủy,
+      trạng thái giữ nguyên. Thử lại và bấm Yes: trạng thái đổi. Đổi lại như cũ khi xong.
+    - Để một app ở Tắt, đăng xuất rồi đăng nhập lại: app đó không tự chạy. Bật lại nếu bạn cần nó.
