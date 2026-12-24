@@ -1,5 +1,5 @@
 ﻿# Installs, updates and removes the program for real, so it is only for the build machine on GitHub.
-param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Setup)
+param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Notices)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This changes what is installed, and is only for GitHub.' }
 
@@ -14,13 +14,17 @@ function Assert($what, $holds) {
     "ok: $what"
 }
 
-function Install($file, $more = @()) {
-    (Start-Process $file (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') + $more) -Wait -PassThru).ExitCode
+# Silent, and nothing more: a question would wait for ever.
+function Invoke-Silent($file, $more) {
+    $process = Start-Process $file (@('/VERYSILENT', '/NORESTART') + $more) -PassThru
+    $null = $process.Handle
+    if (-not $process.WaitForExit(120000)) { $process.Kill(); throw "$file waits for somebody" }
+    $process.ExitCode
 }
 
-function Uninstall($folder) {
-    Start-Process "$folder/unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
-}
+function Install($file, $more = @()) { Invoke-Silent $file $more }
+
+function Uninstall($folder) { Invoke-Silent "$folder/unins000.exe" @() }
 
 function Open-App($folder) {
     $app = Start-Process "$folder/rs-taskmgr.exe" -PassThru
@@ -52,21 +56,30 @@ function Assert-Gone($folder) {
 
 function Get-Hash($file) { (Get-FileHash $file).Hash }
 
-$newer = & "$PSScriptRoot/build.ps1" -Exe $Exe -Out $work -Version '99.0.0' | Select-Object -Last 1
+$newer = & "$PSScriptRoot/build.ps1" -Exe $Exe -Notices $Notices -Out $work -Version '99.0.0' | Select-Object -Last 1
 
 '--- install'
 Assert 'it installs' ((Install $Setup) -eq 0)
 Assert 'the program is the one that was built' ((Get-Hash "$usual/rs-taskmgr.exe") -eq (Get-Hash $Exe))
+Assert 'the licences are there' (Test-Path "$usual/THIRD-PARTY-NOTICES.html")
 Assert 'Settings knows the version' ((Get-ItemProperty $key).DisplayVersion -eq $version)
 Assert 'it is in the Start menu' (Test-Path $links[0])
 Assert 'nothing is on the desktop' (-not (Test-Path $links[1]))
-Assert 'others cannot change the program' (-not ((Get-Acl "$usual/rs-taskmgr.exe").Access |
-    Where-Object { $_.IdentityReference -like '*\Users' -and $_.FileSystemRights -match 'Write|Modify|FullControl' }))
+# SYSTEM, Administrators, TrustedInstaller, and whoever made the file, who was one of them.
+$trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', 'S-1-3-0'
+foreach ($path in $usual, "$usual/rs-taskmgr.exe") {
+    $others = (Get-Acl $path).Access | Where-Object {
+        $_.AccessControlType -eq 'Allow' -and
+        $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -notin $trusted -and
+        ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]'Write, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership')
+    }
+    Assert "only administrators can change $path" (-not $others)
+}
 
 '--- while the program is open'
 $app = Open-App $usual
-Assert 'an update refuses' ((Install $newer) -ne 0)
-Uninstall $usual
+Assert 'an update refuses' ((Install $newer) -eq 1)
+Assert 'the removal refuses' ((Uninstall $usual) -ne 0)
 Assert 'the program is still there' (Test-Path "$usual/rs-taskmgr.exe")
 Assert 'the program is still open' (-not $app.HasExited)
 Assert 'the version is still the old one' ((Get-ItemProperty $key).DisplayVersion -eq $version)
@@ -76,25 +89,26 @@ Close-App $app
 Assert 'it updates' ((Install $newer '/TASKS=desktopicon') -eq 0)
 Assert 'Settings knows the new version' ((Get-ItemProperty $key).DisplayVersion -eq '99.0.0')
 Assert 'it is on the desktop when asked for' (Test-Path $links[1])
-Assert 'an older version refuses' ((Install $Setup) -ne 0)
+Assert 'an older version refuses' ((Install $Setup) -eq 1)
+Assert 'a second folder is refused' ((Install $newer "/DIR=`"$work/other`"") -eq 1)
 Assert 'the newer version stays' ((Get-ItemProperty $key).DisplayVersion -eq '99.0.0')
 
 '--- remove'
-Uninstall $usual
+Assert 'it removes' ((Uninstall $usual) -eq 0)
 Assert-Gone $usual
 
 '--- a folder with Vietnamese letters'
 $folder = "$work/Nguyễn Việt Tùng/rs-taskmgr"
 Assert 'it installs' ((Install $Setup "/DIR=`"$folder`"") -eq 0)
 Close-App (Open-App $folder)
-Uninstall $folder
+Assert 'it removes' ((Uninstall $folder) -eq 0)
 Assert-Gone $folder
 
 '--- signing, with a certificate only this machine trusts'
 $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Test only' -CertStoreLocation Cert:\CurrentUser\My
-Export-Certificate $certificate "$work/test.cer" | Out-Null
-Import-Certificate "$work/test.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-$signed = & "$PSScriptRoot/build.ps1" -Exe $Exe -Out "$work/signed" -Thumbprint $certificate.Thumbprint `
+Export-Certificate -Cert $certificate -FilePath "$work/test.cer" | Out-Null
+Import-Certificate -FilePath "$work/test.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+$signed = & "$PSScriptRoot/build.ps1" -Exe $Exe -Notices $Notices -Out "$work/signed" -Thumbprint $certificate.Thumbprint `
     -TimestampUrl 'http://timestamp.digicert.com' | Select-Object -Last 1
 Assert 'it installs' ((Install $signed) -eq 0)
 foreach ($file in $signed, "$usual/rs-taskmgr.exe", "$usual/unins000.exe") {
@@ -102,5 +116,5 @@ foreach ($file in $signed, "$usual/rs-taskmgr.exe", "$usual/unins000.exe") {
     Assert "$file is signed" ($signature.Status -eq 'Valid')
     Assert "$file has a time" ($null -ne $signature.TimeStamperCertificate)
 }
-Uninstall $usual
+Assert 'it removes' ((Uninstall $usual) -eq 0)
 Assert-Gone $usual

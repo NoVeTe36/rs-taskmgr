@@ -1,4 +1,4 @@
-﻿; Makes the setup program. Run build.ps1, which passes AppVersion, AppExe and OutDir.
+﻿; Makes the setup program. Run build.ps1, which passes AppVersion, AppExe, Notices and OutDir.
 
 #ifndef AppVersion
   #error Run build.ps1
@@ -46,6 +46,8 @@ Name: "vi"; MessagesFile: "Vietnamese.isl"
 [CustomMessages]
 vi.DesktopIcon=Tạo lối tắt trên Desktop
 vi.StillRunning={#AppName} đang mở. Hãy đóng {#AppName}, rồi bấm Thử lại.
+vi.WasRunning={#AppName} vẫn đang mở nên chưa có gì được thay đổi.
+vi.IsElsewhere={#AppName} đã được cài ở %1. Muốn cài ở chỗ khác, hãy gỡ bản đó trước.
 vi.IsNewer=Máy đang có {#AppName} %1, mới hơn bản {#AppVersion} này. Muốn dùng bản cũ, hãy gỡ bản đang có trước.
 
 [Tasks]
@@ -53,6 +55,7 @@ Name: "desktopicon"; Description: "{cm:DesktopIcon}"; Flags: unchecked
 
 [Files]
 Source: "{#AppExe}"; DestDir: "{app}"; DestName: "rs-taskmgr.exe"; Flags: ignoreversion
+Source: "{#Notices}"; DestDir: "{app}"; DestName: "THIRD-PARTY-NOTICES.html"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\rs-taskmgr.exe"
@@ -66,53 +69,98 @@ Filename: "{app}\rs-taskmgr.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; 
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1';
 
-function InitializeSetup: Boolean;
-var
-  Installed: String;
-  Old, New: Int64;
+{ Without this, a silent run would wait for an answer to a question nobody sees. }
+function IsSilent: Boolean;
 begin
-  Result := True;
-  if RegQueryStringValue(HKA, UninstallKey, 'DisplayVersion', Installed)
-    and StrToVersion(Installed, Old) and StrToVersion('{#AppVersion}', New)
-    and (ComparePackedVersion(New, Old) < 0) then
-  begin
-    SuppressibleMsgBox(FmtMessage(CustomMessage('IsNewer'), [Installed]), mbError, MB_OK, IDOK);
-    Result := False;
-  end;
+  if IsUninstaller then
+    Result := UninstallSilent
+  else
+    Result := WizardSilent;
 end;
 
-{ Windows lets nobody write to a program that is running. }
-function IsRunning: Boolean;
+{ Windows lets nobody write to a program that is running. Others, such as a virus scanner,
+  hold it only for a moment. }
+function IsRunning(const Folder: String): Boolean;
 var
   Path: String;
   Stream: TFileStream;
+  Tries: Integer;
 begin
-  Result := False;
-  Path := ExpandConstant('{app}\rs-taskmgr.exe');
-  if FileExists(Path) then
+  Path := AddBackslash(Folder) + 'rs-taskmgr.exe';
+  Result := FileExists(Path);
+  Tries := 0;
+  while Result and (Tries < 5) do
+  begin
+    if Tries > 0 then
+      Sleep(400);
+    Tries := Tries + 1;
     try
       Stream := TFileStream.Create(Path, fmOpenReadWrite or fmShareDenyNone);
       Stream.Free;
+      Result := False;
     except
-      Result := True;
     end;
+  end;
 end;
 
-{ Whether it is closed in the end. Without anybody to ask, the answer is no. }
-function WaitUntilClosed: Boolean;
+{ Whether the program is closed in the end. }
+function WaitUntilClosed(const Folder: String): Boolean;
+begin
+  Result := not IsRunning(Folder);
+  while not Result and not IsSilent do
+  begin
+    if MsgBox(CustomMessage('StillRunning'), mbError, MB_RETRYCANCEL) <> IDRETRY then
+      Break;
+    Result := not IsRunning(Folder);
+  end;
+end;
+
+function Refuse(const Why: String): Boolean;
+begin
+  Log(Why);
+  if not IsSilent then
+    MsgBox(Why, mbError, MB_OK);
+  Result := False;
+end;
+
+function InitializeSetup: Boolean;
+var
+  Version, Folder, Wanted: String;
+  Old, New: Int64;
 begin
   Result := True;
-  while Result and IsRunning do
-    Result := SuppressibleMsgBox(CustomMessage('StillRunning'), mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
+  if RegQueryStringValue(HKA, UninstallKey, 'DisplayVersion', Version)
+    and StrToVersion(Version, Old) and StrToVersion('{#AppVersion}', New)
+    and (ComparePackedVersion(New, Old) < 0) then
+  begin
+    Result := Refuse(FmtMessage(CustomMessage('IsNewer'), [Version]));
+    Exit;
+  end;
+  if RegQueryStringValue(HKA, UninstallKey, 'Inno Setup: App Path', Folder) then
+  begin
+    Wanted := ExpandConstant('{param:DIR|}');
+    if (Wanted <> '') and not SameText(RemoveBackslashUnlessRoot(Wanted), RemoveBackslashUnlessRoot(Folder)) then
+      Result := Refuse(FmtMessage(CustomMessage('IsElsewhere'), [Folder]))
+    else if IsSilent and IsRunning(Folder) then
+      { Later, Setup itself would show a message, even when silent. }
+      Result := Refuse(CustomMessage('WasRunning'));
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  if not WaitUntilClosed then
-    Result := CustomMessage('StillRunning');
+  if not WaitUntilClosed(ExpandConstant('{app}')) then
+    Result := CustomMessage('WasRunning');
 end;
 
 function InitializeUninstall: Boolean;
 begin
-  Result := WaitUntilClosed;
+  Result := WaitUntilClosed(ExpandConstant('{app}'));
+end;
+
+{ It may have been started again while Windows asked whether to remove it. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usUninstall) and not WaitUntilClosed(ExpandConstant('{app}')) then
+    Abort;
 end;
