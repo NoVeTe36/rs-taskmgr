@@ -438,6 +438,10 @@ mod tests {
             for owner in ["user", "machine"] {
                 fs::create_dir_all(folder.join(owner)).unwrap();
             }
+            // The temporary folder may have a short name, such as RUNNER~1. Shortcuts keep the long one.
+            let long = fs::canonicalize(&folder).unwrap().into_os_string();
+            let long = long.into_string().unwrap();
+            let folder = PathBuf::from(long.strip_prefix(r"\\?\").unwrap());
             let place = |owner: &str| Place {
                 hive: Hive::User,
                 version: format!(r"{root}\{owner}"),
