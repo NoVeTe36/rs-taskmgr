@@ -12,14 +12,27 @@ const CLOSED_WIDTH: Pixels = px(52.0);
 /// Narrower windows need the room for the page.
 const ROOM_FOR_NAMES: Pixels = px(960.0);
 
+/// Whether the window is wide enough for the names of the pages.
+pub(crate) fn has_room(window: &Window) -> bool {
+    window.viewport_size().width >= ROOM_FOR_NAMES
+}
+
 impl TaskManager {
+    pub(crate) fn nav_width(&self, window: &Window) -> Pixels {
+        if has_room(window) && self.nav_open {
+            OPEN_WIDTH
+        } else {
+            CLOSED_WIDTH
+        }
+    }
+
     pub(crate) fn render_nav(
         &self,
         theme: Theme,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let has_room = window.viewport_size().width >= ROOM_FOR_NAMES;
+        let has_room = has_room(window);
         let is_open = has_room && self.nav_open;
         let pages = [Page::Processes, Page::Performance, Page::Startup].map(|page| {
             let name = text::page(page);
@@ -51,6 +64,7 @@ impl TaskManager {
         });
         let toggle = button("nav", text::NAV, theme)
             .debug_selector(|| "nav".into())
+            .track_focus(&self.nav_focus)
             .aria_expanded(is_open)
             .flex()
             .items_center()
@@ -68,7 +82,7 @@ impl TaskManager {
             .role(Role::Navigation)
             .aria_label(text::PAGES)
             .flex_none()
-            .w(if is_open { OPEN_WIDTH } else { CLOSED_WIDTH })
+            .w(self.nav_width(window))
             .flex()
             .flex_col()
             .gap_1()

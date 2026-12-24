@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::time::Duration;
 
-use tm_core::{DiskRate, GpuLoad, GpuMemory, History, Series, SystemRow};
+use tm_core::{GpuLoad, GpuMemory, History, Series, SystemRow};
 
 use crate::format::{NOTHING, bytes, percent, rate, shown_text, temperature};
 use crate::text;
@@ -52,8 +52,11 @@ pub fn cards(system: &SystemRow) -> Vec<Card> {
         ),
     ];
     cards.extend(system.disks.iter().flatten().map(|disk| {
-        let moved = disk.read_per_sec.saturating_add(disk.write_per_sec);
-        let lines = vec![with_sign(Some(disk.busy_percent)), rate(Some(moved))];
+        let moved = disk
+            .rate
+            .map(|rate| rate.read_per_sec.saturating_add(rate.write_per_sec));
+        let busy = disk.rate.map(|rate| rate.busy_percent);
+        let lines = vec![with_sign(busy), rate(moved)];
         card(Series::Disk(disk.id), disk_name(system, disk.id), lines)
     }));
     let (received, sent) = network(system);
@@ -122,16 +125,22 @@ pub fn part(
             }
         }
         Series::Disk(id) => {
-            let disk: &DiskRate = system.disks.iter().flatten().find(|disk| disk.id == id)?;
+            let disk = system.disks.iter().flatten().find(|disk| disk.id == id)?;
             Part {
                 name: disk_name(system, id),
                 kind: String::new(),
                 axis: text::DISK_AXIS,
                 top: full(),
                 facts: vec![
-                    (text::BUSY, with_sign(Some(disk.busy_percent))),
-                    (text::READ, rate(Some(disk.read_per_sec))),
-                    (text::WRITTEN, rate(Some(disk.write_per_sec))),
+                    (
+                        text::BUSY,
+                        with_sign(disk.rate.map(|rate| rate.busy_percent)),
+                    ),
+                    (text::READ, rate(disk.rate.map(|rate| rate.read_per_sec))),
+                    (
+                        text::WRITTEN,
+                        rate(disk.rate.map(|rate| rate.write_per_sec)),
+                    ),
                 ],
             }
         }
@@ -231,16 +240,18 @@ fn adapter_name(gpu: &GpuLoad) -> String {
 
 #[cfg(test)]
 mod tests {
-    use tm_core::{Memory, NetworkRate, Volume};
+    use tm_core::{DiskRate, DiskRow, Memory, NetworkRate, Volume};
 
     use super::*;
 
     fn machine() -> SystemRow {
-        let disk = |id| DiskRate {
+        let disk = |id| DiskRow {
             id,
-            read_per_sec: 3 << 20,
-            write_per_sec: 1 << 20,
-            busy_percent: 12.0,
+            rate: Some(DiskRate {
+                read_per_sec: 3 << 20,
+                write_per_sec: 1 << 20,
+                busy_percent: 12.0,
+            }),
         };
         let volume = |letter, disk| Volume { letter, disk };
         SystemRow {

@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use crate::folded::Folded;
 use crate::sample::{ProcessKey, RawAdapter, RawCore, RawDisk, RawGpu, RawProcess, RawSample};
-use crate::snapshot::{Change, DiskRate, GpuLoad, NetworkRate, ProcessRow, Snapshot, SystemRow};
+use crate::snapshot::{
+    Change, DiskRate, DiskRow, GpuLoad, NetworkRate, ProcessRow, Snapshot, SystemRow,
+};
 use crate::tree::find_parents;
 
 /// Samples further apart than this give no rates: the computer was probably asleep between them.
@@ -96,6 +98,10 @@ impl Differ {
         let (before, now) = (&self.previous.system, &sample.system);
         let mut row = SystemRow {
             memory: now.memory,
+            disks: now.disks.as_ref().map(|now| {
+                let before = before.disks.as_deref().unwrap_or_default();
+                disk_rows(before, now, elapsed)
+            }),
             volumes: now.volumes.clone(),
             gpus: gpu_loads(&before.gpus, &now.gpus, elapsed),
             ..SystemRow::default()
@@ -108,9 +114,6 @@ impl Differ {
             row.core_percent = loads().map(|(busy, total)| percent(busy, total)).collect();
             let (busy, total) = loads().fold((0, 0), |sum, load| (sum.0 + load.0, sum.1 + load.1));
             row.cpu_percent = Some(percent(busy, total));
-        }
-        if let (Some(before), Some(now)) = (&before.disks, &now.disks) {
-            row.disks = Some(disk_rates(before, now, elapsed));
         }
         if let (Some(before), Some(now)) = (&before.adapters, &now.adapters) {
             row.network = Some(network_rate(before, now, elapsed));
@@ -155,22 +158,23 @@ fn core_load((before, now): (&RawCore, &RawCore)) -> (u64, u64) {
     (total.saturating_sub(idle), total)
 }
 
-/// Rates of the disks that are in both samples.
-fn disk_rates(before: &[RawDisk], now: &[RawDisk], elapsed: Duration) -> Vec<DiskRate> {
+/// All disks of `now`. One that is not in `before` has no rate yet.
+fn disk_rows(before: &[RawDisk], now: &[RawDisk], elapsed: Option<Duration>) -> Vec<DiskRow> {
+    let rate = |now: &RawDisk| {
+        let elapsed = elapsed?;
+        let before = before.iter().find(|before| before.id == now.id)?;
+        let clock = now.clock.saturating_sub(before.clock);
+        let idle = now.idle.saturating_sub(before.idle);
+        Some(DiskRate {
+            read_per_sec: per_second(now.read_bytes.saturating_sub(before.read_bytes), elapsed),
+            write_per_sec: per_second(now.write_bytes.saturating_sub(before.write_bytes), elapsed),
+            busy_percent: percent(clock.saturating_sub(idle), clock),
+        })
+    };
     now.iter()
-        .filter_map(|now| {
-            let before = before.iter().find(|before| before.id == now.id)?;
-            let clock = now.clock.saturating_sub(before.clock);
-            let idle = now.idle.saturating_sub(before.idle);
-            Some(DiskRate {
-                id: now.id,
-                read_per_sec: per_second(now.read_bytes.saturating_sub(before.read_bytes), elapsed),
-                write_per_sec: per_second(
-                    now.write_bytes.saturating_sub(before.write_bytes),
-                    elapsed,
-                ),
-                busy_percent: percent(clock.saturating_sub(idle), clock),
-            })
+        .map(|now| DiskRow {
+            id: now.id,
+            rate: rate(now),
         })
         .collect()
 }
@@ -412,7 +416,7 @@ mod tests {
         assert_eq!(snapshot.processes[0].io_per_sec, Some(0));
         assert_eq!(snapshot.system.cpu_percent, Some(0.0));
         assert_eq!(snapshot.system.network, Some(NetworkRate::default()));
-        let disk = snapshot.system.disks.unwrap()[0];
+        let disk = snapshot.system.disks.unwrap()[0].rate.unwrap();
         assert_eq!(
             (disk.read_per_sec, disk.write_per_sec, disk.busy_percent),
             (0, 0, 0.0)
@@ -448,7 +452,21 @@ mod tests {
     }
 
     #[test]
-    fn removed_disk_and_adapter_are_ignored() {
+    fn disks_are_there_right_after_a_pause() {
+        let with_disk = |at| {
+            let mut sample = sample(at, vec![]);
+            sample.system.disks = Some(vec![RawDisk::default()]);
+            sample
+        };
+        let mut differ = Differ::default();
+        differ.advance(&mut with_disk(1));
+        differ.reset();
+        let disks = differ.advance(&mut with_disk(2)).system.disks;
+        assert_eq!(disks, Some(vec![DiskRow { id: 0, rate: None }]));
+    }
+
+    #[test]
+    fn only_disks_and_adapters_of_both_samples_have_rates() {
         let disk = |id, bytes, clock| RawDisk {
             id,
             read_bytes: bytes,
@@ -471,12 +489,17 @@ mod tests {
         let system = last([before, after]).system;
         assert_eq!(
             system.disks,
-            Some(vec![DiskRate {
-                id: 0,
-                read_per_sec: MB,
-                write_per_sec: 0,
-                busy_percent: 75.0,
-            }])
+            Some(vec![
+                DiskRow {
+                    id: 0,
+                    rate: Some(DiskRate {
+                        read_per_sec: MB,
+                        write_per_sec: 0,
+                        busy_percent: 75.0,
+                    }),
+                },
+                DiskRow { id: 2, rate: None },
+            ])
         );
         assert_eq!(
             system.network,

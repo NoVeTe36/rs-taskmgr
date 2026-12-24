@@ -97,6 +97,9 @@ pub fn problem(error: &SourceError) -> String {
 }
 
 pub const NOTHING_SELECTED: &str = "Chọn một dòng để xem đường dẫn và command line.";
+/// Why a button does nothing.
+pub const NO_LINE_SELECTED: &str = "Chưa chọn dòng nào";
+pub const NO_PATH: &str = "Không biết đường dẫn";
 pub const PATH: &str = "Đường dẫn";
 pub const COMMAND_LINE: &str = "Command line";
 pub const READING: &str = "Đang đọc…";

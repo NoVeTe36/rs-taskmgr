@@ -2,25 +2,32 @@
 
 use gpui::{
     AccessibleAction, AnyElement, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    Role, Window, div, prelude::*, px, relative,
+    Pixels, Role, Window, div, point, prelude::*, px, relative,
 };
 use tm_core::Series;
 
 use crate::app::{Rhythm, TaskManager};
 use crate::chart::chart;
 use crate::control::{choice, mark, option, title_row};
-use crate::list::{Down, First, Last, Up};
+use crate::list::{Down, First, Last, PageDown, PageUp, Up};
 use crate::machine::{self, Card, Part};
 use crate::text;
 use crate::theme::Theme;
 
 const CARDS_WIDTH: f32 = 236.0;
+/// At both sides of the large chart.
+const PADDING: f32 = 20.0;
 /// Of the window, so that the numbers below still fit.
 const CHART_SHARE: f32 = 0.38;
 const CHART_HEIGHTS: (f32, f32) = (150.0, 460.0);
-/// Machines with more processors than [`FEW_CORES`] have twice as many in a row.
+/// Machines with more processors than [`FEW_CORES`] have up to twice as many in a row, if each
+/// number has room.
 const CORES_IN_A_ROW: u16 = 8;
 const FEW_CORES: usize = 32;
+/// For `100%`, the border and the gap.
+const CORE_WIDTH: f32 = 42.0;
+/// How far an arrow key scrolls.
+const STEP: Pixels = px(48.0);
 
 impl TaskManager {
     /// The chosen part, or the processors if that part is gone.
@@ -67,7 +74,7 @@ impl TaskManager {
                     .min_h_0()
                     .flex()
                     .child(self.render_cards(cards, chosen, theme, cx))
-                    .children(part.map(|part| self.render_part(series, part, theme, window))),
+                    .children(part.map(|part| self.render_part(series, part, theme, window, cx))),
             )
     }
 
@@ -215,6 +222,7 @@ impl TaskManager {
         part: Part,
         theme: Theme,
         window: &Window,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let Part {
             name,
@@ -243,19 +251,39 @@ impl TaskManager {
                 .child(left)
                 .child(right)
         };
-        let cores = (series == Series::Cpu).then(|| self.render_cores(theme));
+        let cores = (series == Series::Cpu).then(|| self.render_cores(theme, window));
         div()
             .id("part")
             .debug_selector(|| "part".into())
             .role(Role::Group)
             .aria_label(label)
+            .key_context("List")
+            .track_focus(&self.part_focus)
+            .on_action(cx.listener(|this, _: &Up, _, cx| this.scroll_part(-STEP, cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| this.scroll_part(STEP, cx)))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| {
+                this.scroll_part(-this.part_scroll.bounds().size.height, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| {
+                this.scroll_part(this.part_scroll.bounds().size.height, cx);
+            }))
+            .on_action(cx.listener(|this, _: &First, _, cx| {
+                this.scroll_part(-this.part_scroll.max_offset().y, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Last, _, cx| {
+                this.scroll_part(this.part_scroll.max_offset().y, cx);
+            }))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(move |style| style.border_color(theme.accent))
             .flex_1()
             .min_w_0()
             .overflow_y_scroll()
+            .track_scroll(&self.part_scroll)
             .flex()
             .flex_col()
             .gap_3()
-            .px_5()
+            .px(px(PADDING))
             .py_3()
             .child(
                 div()
@@ -321,13 +349,28 @@ impl TaskManager {
             .children(cores)
     }
 
-    fn render_cores(&self, theme: Theme) -> impl IntoElement + use<> {
+    fn scroll_part(&mut self, by: Pixels, cx: &mut Context<Self>) {
+        let most = self.part_scroll.max_offset().y;
+        let down = (by - self.part_scroll.offset().y).clamp(px(0.0), most);
+        self.part_scroll.set_offset(point(px(0.0), -down));
+        cx.notify();
+    }
+
+    fn render_cores(&self, theme: Theme, window: &Window) -> impl IntoElement + use<> {
         let percents = &self.table.system().core_percent;
         let columns = if percents.len() > FEW_CORES {
-            CORES_IN_A_ROW * 2
+            let taken = self.nav_width(window) + px(CARDS_WIDTH + 2.0 * PADDING);
+            let room: f32 = (window.viewport_size().width - taken).into();
+            ((room / CORE_WIDTH) as u16).clamp(CORES_IN_A_ROW, 2 * CORES_IN_A_ROW)
         } else {
             CORES_IN_A_ROW
         };
+        let spoken = percents.iter().map(|percent| format!("{percent:.0}%"));
+        let label = format!(
+            "{}: {}",
+            text::EACH_PROCESSOR,
+            spoken.collect::<Vec<_>>().join(", ")
+        );
         let cores = percents.iter().map(|percent| {
             div()
                 .relative()
@@ -353,7 +396,10 @@ impl TaskManager {
                 .child(div().relative().child(format!("{percent:.0}%")))
         });
         div()
+            .id("cores")
             .debug_selector(|| "cores".into())
+            .role(Role::Group)
+            .aria_label(label)
             .flex_none()
             .flex()
             .flex_col()

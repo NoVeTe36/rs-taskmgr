@@ -61,7 +61,7 @@ pub struct RawAdapter {
     pub sent: u64,
 }
 
-/// A drive letter, and the disk that holds its start.
+/// A drive letter, and the disk that it is on. A drive across several disks has none here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Volume {
     pub letter: char,

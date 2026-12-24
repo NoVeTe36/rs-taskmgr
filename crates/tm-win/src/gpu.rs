@@ -19,6 +19,8 @@ use windows::Win32::Foundation::LUID;
 
 /// How often to look for adapters that came. One that went is noticed at once.
 const SEARCH_INTERVAL: Duration = Duration::from_secs(60);
+/// How often at most. Opening every adapter costs more than reading them.
+const SHORTEST_INTERVAL: Duration = Duration::from_secs(5);
 /// Far more than a computer has; a wrong count must not make this read forever.
 const MOST_PARTS: u32 = 256;
 
@@ -30,21 +32,27 @@ const IN_SOFTWARE: u32 = 1 << 2;
 pub(crate) struct GpuReader {
     adapters: Vec<Adapter>,
     searched: Option<Instant>,
+    /// Whether the last search failed, or an adapter went since then.
+    is_outdated: bool,
 }
 
 impl GpuReader {
     pub(crate) fn read(&mut self) -> Vec<RawGpu> {
-        if self
-            .searched
-            .is_none_or(|at| at.elapsed() >= SEARCH_INTERVAL)
-        {
+        let rest = if self.is_outdated {
+            SHORTEST_INTERVAL
+        } else {
+            SEARCH_INTERVAL
+        };
+        if self.searched.is_none_or(|at| at.elapsed() >= rest) {
             self.searched = Some(Instant::now());
-            self.adapters = adapters();
+            let found = adapters();
+            self.is_outdated = found.is_none();
+            self.adapters = found.unwrap_or_default();
         }
         let gpus: Vec<_> = self.adapters.iter().filter_map(Adapter::read).collect();
         if gpus.len() < self.adapters.len() {
             // Unplugged, or its driver was replaced.
-            self.searched = None;
+            self.is_outdated = true;
         }
         gpus
     }
@@ -76,20 +84,18 @@ struct Adapter {
     shared_total: u64,
 }
 
-/// The adapters that draw in hardware. Empty if Windows does not say.
-fn adapters() -> Vec<Adapter> {
+/// The adapters that draw in hardware. `None` if Windows does not say, or if one came meanwhile.
+fn adapters() -> Option<Vec<Adapter>> {
     let mut list = D3DKMT_ENUMADAPTERS2::default();
     // SAFETY: `list` is live, and without an array Windows only writes the count.
-    if unsafe { D3DKMTEnumAdapters2(&mut list) }.is_err() {
-        return Vec::new();
-    }
+    let status = unsafe { D3DKMTEnumAdapters2(&mut list) };
+    status.is_ok().then_some(())?;
     let mut infos = vec![D3DKMT_ADAPTERINFO::default(); list.NumAdapters.min(MOST_PARTS) as usize];
     list.NumAdapters = infos.len() as u32;
     list.pAdapters = infos.as_mut_ptr();
     // SAFETY: `pAdapters` is writable for `NumAdapters` entries.
-    if unsafe { D3DKMTEnumAdapters2(&mut list) }.is_err() {
-        return Vec::new();
-    }
+    let status = unsafe { D3DKMTEnumAdapters2(&mut list) };
+    status.is_ok().then_some(())?;
     infos.truncate(list.NumAdapters as usize);
     // First all of them, so that each one is closed whatever happens to the others.
     let opened: Vec<_> = infos
@@ -97,9 +103,8 @@ fn adapters() -> Vec<Adapter> {
         .map(|info| (Handle(info.hAdapter), info.AdapterLuid))
         .collect();
     let adapters = opened.into_iter();
-    adapters
-        .filter_map(|(handle, luid)| Adapter::new(handle, luid))
-        .collect()
+    let adapters = adapters.filter_map(|(handle, luid)| Adapter::new(handle, luid));
+    Some(adapters.collect())
 }
 
 impl Adapter {
@@ -149,7 +154,10 @@ impl Adapter {
             total: self.shared_total,
         };
         for segment in 0..self.segments {
-            let (used, is_shared) = self.segment(segment)?;
+            // One that does not answer must not hide the rest.
+            let Some((used, is_shared)) = self.segment(segment) else {
+                continue;
+            };
             let memory = if is_shared {
                 &mut shared
             } else {

@@ -7,11 +7,13 @@ use super::*;
 impl Test<'_> {
     /// Shows a machine with these disks. The collector must be paused.
     fn show_disks(&mut self, disks: &[u32]) {
-        let disk = |&id| DiskRate {
+        let disk = |&id| DiskRow {
             id,
-            read_per_sec: 1 << 20,
-            write_per_sec: 0,
-            busy_percent: 40.0,
+            rate: Some(DiskRate {
+                read_per_sec: 1 << 20,
+                write_per_sec: 0,
+                busy_percent: 40.0,
+            }),
         };
         let snapshot = Snapshot {
             system: SystemRow {
@@ -77,6 +79,37 @@ fn column_of_pages_opens_and_closes(cx: &mut TestAppContext) {
     test.click("page-Startup");
     let page = test.view.read_with(test.cx, |view, _| view.page);
     assert_eq!(page, Page::Startup);
+}
+
+#[gpui::test]
+fn keys_still_work_when_the_window_gets_narrow(cx: &mut TestAppContext) {
+    let test = Test::new(three(), cx);
+    test.cx.simulate_resize(size(px(1200.0), px(720.0)));
+    test.view.update_in(test.cx, |view, window, cx| {
+        window.focus(&view.nav_focus, cx);
+    });
+    test.cx.simulate_resize(size(px(720.0), px(420.0)));
+    test.cx.simulate_keystrokes("down");
+    assert_eq!(test.selected(), Some(key(1)));
+}
+
+#[gpui::test]
+fn keys_scroll_to_what_is_below(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.pause_on_the_machine();
+    test.show_disks(&[0]);
+    test.cx.simulate_resize(size(px(720.0), px(420.0)));
+    let below = |test: &mut Test| test.cx.debug_bounds("cores").unwrap().bottom() > px(420.0);
+    assert!(below(&mut test));
+    test.click("card-Cpu");
+    // From the cards to the numbers.
+    test.cx.simulate_keystrokes("tab end");
+    assert!(!below(&mut test));
+    test.cx.simulate_keystrokes("home");
+    assert!(below(&mut test));
+    test.cx.simulate_keystrokes("pagedown pagedown pagedown");
+    assert!(!below(&mut test));
+    assert_eq!(test.chosen(), Series::Cpu, "the cards took the keys");
 }
 
 #[gpui::test]

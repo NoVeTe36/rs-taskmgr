@@ -10,7 +10,8 @@ use tm_collector::{
     SourceError, StartupError, StartupKey, SystemSource,
 };
 use tm_core::{
-    Column, DiskRate, ProcessKey, RawProcess, RawSample, Series, Snapshot, Switch, SystemRow,
+    Column, DiskRate, DiskRow, ProcessKey, RawProcess, RawSample, Series, Snapshot, Switch,
+    SystemRow,
 };
 
 use super::*;

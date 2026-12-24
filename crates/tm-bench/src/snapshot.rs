@@ -81,15 +81,16 @@ fn write_overview(text: &mut String, snapshot: &Snapshot) -> std::fmt::Result {
                 let letters: String = volumes
                     .map(|volume| format!(" {}:", volume.letter))
                     .collect();
-                writeln!(
-                    text,
-                    "Disk {}   {:.0} % busy, read {} MB/s, write {} MB/s{}",
-                    disk.id,
-                    disk.busy_percent,
-                    megabytes(disk.read_per_sec),
-                    megabytes(disk.write_per_sec),
-                    letters
-                )?;
+                let rate = disk.rate.map(|rate| {
+                    format!(
+                        "{:.0} % busy, read {} MB/s, write {} MB/s",
+                        rate.busy_percent,
+                        megabytes(rate.read_per_sec),
+                        megabytes(rate.write_per_sec),
+                    )
+                });
+                let rate = rate.as_deref().unwrap_or("no rate yet");
+                writeln!(text, "Disk {}   {rate}{letters}", disk.id)?;
             }
         }
     }
@@ -157,7 +158,7 @@ mod tests {
     use std::ffi::OsStr;
 
     use tm_core::{
-        DiskRate, Folded, GpuLoad, GpuMemory, Memory, NetworkRate, ProcessKey, ProcessRow,
+        DiskRate, DiskRow, Folded, GpuLoad, GpuMemory, Memory, NetworkRate, ProcessKey, ProcessRow,
         SystemRow, Volume,
     };
 
@@ -206,11 +207,13 @@ mod tests {
                     commit_used: 10 << 30,
                     commit_limit: 20 << 30,
                 }),
-                disks: Some(vec![DiskRate {
+                disks: Some(vec![DiskRow {
                     id: 1,
-                    read_per_sec: 2 << 20,
-                    write_per_sec: 0,
-                    busy_percent: 3.0,
+                    rate: Some(DiskRate {
+                        read_per_sec: 2 << 20,
+                        write_per_sec: 0,
+                        busy_percent: 3.0,
+                    }),
                 }]),
                 network: Some(NetworkRate::default()),
                 volumes: vec![

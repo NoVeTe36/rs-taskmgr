@@ -51,7 +51,7 @@ impl Sample {
                 .disks
                 .iter()
                 .flatten()
-                .map(|disk| (disk.id, disk.busy_percent))
+                .filter_map(|disk| Some((disk.id, disk.rate?.busy_percent)))
                 .collect(),
             gpus: system
                 .gpus
@@ -125,7 +125,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DiskRate, GpuLoad, GpuMemory, Memory, NetworkRate};
+    use crate::{DiskRate, DiskRow, GpuLoad, GpuMemory, Memory, NetworkRate};
 
     const fn seconds(seconds: u64) -> Duration {
         Duration::from_secs(seconds)
@@ -182,11 +182,13 @@ mod tests {
 
     #[test]
     fn every_series_has_its_own_numbers() {
-        let disk = |id, busy_percent| DiskRate {
+        let disk = |id, busy_percent| DiskRow {
             id,
-            read_per_sec: 100,
-            write_per_sec: 50,
-            busy_percent,
+            rate: Some(DiskRate {
+                read_per_sec: 100,
+                write_per_sec: 50,
+                busy_percent,
+            }),
         };
         let gpu = |luid, busy_percent| GpuLoad {
             luid,

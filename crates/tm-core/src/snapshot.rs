@@ -23,9 +23,14 @@ pub struct ProcessRow {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DiskRate {
+pub struct DiskRow {
     /// N in `PhysicalDriveN`.
     pub id: u32,
+    pub rate: Option<DiskRate>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiskRate {
     pub read_per_sec: u64,
     pub write_per_sec: u64,
     pub busy_percent: f32,
@@ -56,7 +61,7 @@ pub struct SystemRow {
     /// One entry per logical processor, or none while there is nothing to compare with.
     pub core_percent: Vec<f32>,
     pub memory: Option<Memory>,
-    pub disks: Option<Vec<DiskRate>>,
+    pub disks: Option<Vec<DiskRow>>,
     pub volumes: Vec<Volume>,
     pub network: Option<NetworkRate>,
     pub gpus: Vec<GpuLoad>,

@@ -27,6 +27,7 @@ use crate::icons::{Found, Icons};
 use crate::input::{self, Changed, TextInput};
 use crate::list::{self, Grab};
 use crate::menu::{self, Menu};
+use crate::nav;
 use crate::startup::{self, OpenSettings, Refresh, StartupPage, StartupServices};
 use crate::table::{Layout, Table};
 use crate::text;
@@ -222,11 +223,14 @@ pub(crate) struct TaskManager {
     pub(crate) page: Page,
     /// Whether the names of the pages are shown where there is room for them.
     pub(crate) nav_open: bool,
+    pub(crate) nav_focus: FocusHandle,
     has_mica: bool,
     /// What the page about the machine shows in large.
     pub(crate) chosen: Series,
     pub(crate) cards_focus: FocusHandle,
     pub(crate) cards_scroll: ScrollHandle,
+    pub(crate) part_focus: FocusHandle,
+    pub(crate) part_scroll: ScrollHandle,
     startup: Entity<StartupPage>,
     collector: Collector,
     pub(crate) table: Table,
@@ -334,10 +338,13 @@ impl TaskManager {
         Self {
             page: Page::Processes,
             nav_open: true,
+            nav_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             has_mica: false,
             chosen: Series::Cpu,
             cards_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             cards_scroll: ScrollHandle::new(),
+            part_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            part_scroll: ScrollHandle::new(),
             startup,
             collector,
             table: Table::new(),
@@ -546,10 +553,14 @@ impl TaskManager {
         let subject = self.table.subject();
         let has_path = subject.as_ref().is_some_and(|one| one.path.is_some());
         // Always there, so that the table stays where it is when a line is selected.
-        let act = |id, picture, verb, is_possible: bool| {
+        let act = |id, picture, verb, is_possible: bool, why_not: &'static str| {
             command(id, picture, text::verb(verb), theme)
                 .when(!is_possible, |button| {
-                    button.text_color(theme.muted).opacity(0.5).cursor_default()
+                    button
+                        .aria_description(why_not)
+                        .text_color(theme.muted)
+                        .opacity(0.5)
+                        .cursor_default()
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if is_possible {
@@ -560,8 +571,20 @@ impl TaskManager {
         title_row(text::PROCESSES, theme)
             .child(div().w(px(250.0)).child(self.filter.clone()))
             .child(choice(layouts, theme))
-            .child(act("close", Glyph::Cancel, Verb::Close, subject.is_some()))
-            .child(act("locate", Glyph::FolderOpen, Verb::Locate, has_path))
+            .child(act(
+                "close",
+                Glyph::Cancel,
+                Verb::Close,
+                subject.is_some(),
+                text::NO_LINE_SELECTED,
+            ))
+            .child(act(
+                "locate",
+                Glyph::FolderOpen,
+                Verb::Locate,
+                has_path,
+                text::NO_PATH,
+            ))
     }
 
     /// The page, without the column at the left.
@@ -615,6 +638,17 @@ impl TaskManager {
 impl Render for TaskManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window.appearance());
+        // The button is not there in a narrow window, and must not take the keys with it.
+        if !nav::has_room(window) && self.nav_focus.is_focused(window) {
+            match self.page {
+                Page::Processes => window.focus(&self.list_focus, cx),
+                Page::Performance => window.focus(&self.cards_focus, cx),
+                Page::Startup => {
+                    let startup = self.startup.clone();
+                    startup.update(cx, |startup, cx| startup.go_to_list(window, cx));
+                }
+            }
+        }
         // Here, because everything that can change the selection ends in a new frame.
         if self.page == Page::Processes {
             self.read_details(cx);
