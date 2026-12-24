@@ -22,7 +22,7 @@ use tm_collector::{
 use tm_core::{Folded, StartupSource, Switch};
 
 use crate::actions::{Elevation, Locate, away};
-use crate::app::{Escape, GoToFilter, GoToList, NextControl, PreviousControl};
+use crate::app::{Escape, GoToFilter, NextControl, PreviousControl};
 use crate::control::button;
 use crate::format::shown_text;
 use crate::icons::Icons;
@@ -36,7 +36,7 @@ use crate::theme::Theme;
 actions!(startup, [Refresh]);
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("f5", Refresh, Some("StartupPage"))]);
+    cx.bind_keys([KeyBinding::new("f5", Refresh, None)]);
 }
 
 /// Opens the page of Windows' settings about startup apps. Runs on a thread of its own.
@@ -99,6 +99,12 @@ impl Row {
     }
 }
 
+/// Whether it is a shortcut to a file or to a web page.
+fn is_link(path: &OsStr) -> bool {
+    let end = Path::new(path).extension();
+    end.is_some_and(|end| end.eq_ignore_ascii_case("lnk") || end.eq_ignore_ascii_case("url"))
+}
+
 /// Without the extension of a shortcut, as Explorer shows it.
 fn shown_name(key: &StartupKey) -> String {
     let path = Path::new(&*key.name);
@@ -106,11 +112,8 @@ fn shown_name(key: &StartupKey) -> String {
         key.source,
         StartupSource::UserFolder | StartupSource::MachineFolder
     );
-    let is_link = path
-        .extension()
-        .is_some_and(|end| end.eq_ignore_ascii_case("lnk") || end.eq_ignore_ascii_case("url"));
     let name = match path.file_stem() {
-        Some(stem) if is_file && is_link => stem,
+        Some(stem) if is_file && is_link(&key.name) => stem,
         _ => &key.name,
     };
     if name.is_empty() {
@@ -137,7 +140,8 @@ pub enum Refusal {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
-    Toggle,
+    /// Makes it so, whatever it is by then.
+    Switch(Switch),
     Locate,
 }
 
@@ -158,15 +162,20 @@ pub(crate) struct StartupPage {
     pub(crate) unread: Vec<(StartupSource, StartupError)>,
     /// Whether a list was ever here.
     pub(crate) is_read: bool,
+    /// Whether the last list did not come.
+    is_broken: bool,
     selected: Option<StartupKey>,
     /// Waits for a list. A newer one takes its place.
     reading: Task<()>,
     /// Waits for the change that is under way. There is only one at a time.
+    /// It ends with the list that is read after it.
     changing: Option<Task<()>>,
     opening: Task<()>,
     pub(crate) message: Option<Message>,
     menu: Option<Menu>,
     menu_focus: FocusHandle,
+    toggle_focus: FocusHandle,
+    locate_focus: FocusHandle,
     filter: Entity<TextInput>,
     list_focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -187,6 +196,7 @@ impl StartupPage {
             lines: Vec::new(),
             unread: Vec::new(),
             is_read: false,
+            is_broken: false,
             selected: None,
             reading: Task::ready(()),
             changing: None,
@@ -194,6 +204,8 @@ impl StartupPage {
             message: None,
             menu: None,
             menu_focus: cx.focus_handle(),
+            toggle_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            locate_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             _filtering: cx.subscribe(&filter, |this, _, _: &Changed, cx| {
                 this.arrange(cx);
                 cx.notify();
@@ -207,35 +219,62 @@ impl StartupPage {
     /// The user has come to the page.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.list_focus, cx);
-        if self.changing.is_none() {
-            self.message = None;
-        }
+        self.menu = None;
         self.read(cx);
     }
 
     /// The user has gone to another page.
     pub fn close(&mut self) {
         self.menu = None;
+        // Was on the screen. What comes after this is still there when the user is back.
+        if self.changing.is_none() {
+            self.message = None;
+        }
+    }
+
+    pub fn go_to_filter(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.filter.focus_handle(cx), cx);
+    }
+
+    pub fn go_to_list(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.list_focus, cx);
+    }
+
+    /// Empties the filter, or leaves it if it is empty.
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cleared = self
+            .filter
+            .update(cx, |filter, cx| filter.clear(window, cx));
+        if !cleared {
+            self.go_to_list(window, cx);
+        }
     }
 
     /// Reads the list anew. What is there stays until then.
-    fn read(&mut self, cx: &mut Context<Self>) {
+    pub fn read(&mut self, cx: &mut Context<Self>) {
+        // A change reads the list itself, and an earlier one would be out of date.
+        if self.changing.is_some() {
+            return;
+        }
         let store = self.services.store.clone();
         let read = away(move || store.read());
         self.reading = cx.spawn(async move |this, cx| {
             let list = read.recv().await;
             // Fails only when the window is gone.
             let _ = this.update(cx, |this, cx| {
-                match list {
-                    Ok(list) => this.show(list, cx),
-                    Err(_) => this.say(text::STARTUP_NOT_READ.into(), true),
-                }
-                cx.notify();
+                this.show(list.ok(), cx);
             });
         });
     }
 
-    fn show(&mut self, list: StartupList, cx: &mut Context<Self>) {
+    /// `None` if the thread that reads did not start, or stopped halfway.
+    fn show(&mut self, list: Option<StartupList>, cx: &mut Context<Self>) {
+        cx.notify();
+        self.is_broken = list.is_none();
+        let Some(list) = list else {
+            self.say(text::STARTUP_NOT_READ.into(), true);
+            return;
+        };
         self.rows = list.entries.into_iter().map(Row::new).collect();
         // Those of the same name stay in the order of their sources.
         self.rows.sort_by(|a, b| a.folded.name.cmp(&b.folded.name));
@@ -272,6 +311,21 @@ impl StartupPage {
 
     /// Turns the selected entry on if it is off, and off if it is on.
     fn toggle(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.selected_row() else {
+            return;
+        };
+        match row.entry.switch {
+            Some(switch) => self.switch(switch.other(), cx),
+            None if self.changing.is_none() => {
+                let refusal = Refusal::Startup(StartupError::Unknown);
+                self.say(text::not_switched(&row.name, &refusal), true);
+                cx.notify();
+            }
+            None => {}
+        }
+    }
+
+    fn switch(&mut self, switch: Switch, cx: &mut Context<Self>) {
         if self.changing.is_some() {
             return;
         }
@@ -280,24 +334,23 @@ impl StartupPage {
         };
         let (key, name) = (row.entry.key.clone(), row.name.clone());
         cx.notify();
-        let Some(switch) = row.entry.switch.map(Switch::other) else {
-            let refusal = Refusal::Startup(StartupError::Unknown);
-            self.say(text::not_switched(&name, &refusal), true);
-            return;
-        };
+        self.reading = Task::ready(());
         let elevation = self.services.elevation.clone();
         let elevation = elevation.filter(|_| key.source.is_for_everyone());
         self.say(text::switching(&name, switch, elevation.is_some()), false);
         let store = self.services.store.clone();
+        let switching = store.clone();
         let work = away(move || match elevation {
             Some(elevation) => match elevation.switch_startup(&key, switch) {
                 Ok(result) => result.map_err(Refusal::Startup),
                 Err(error) => Err(Refusal::Elevate(error)),
             },
-            None => store.set(&key, switch).map_err(Refusal::Startup),
+            None => switching.set(&key, switch).map_err(Refusal::Startup),
         });
         self.changing = Some(cx.spawn(async move |this, cx| {
             let result = work.recv().await.unwrap_or(Err(Refusal::Broken));
+            // Also after a failure: the list may be out of date.
+            let list = away(move || store.read()).recv().await.ok();
             // Fails only when the window is gone.
             let _ = this.update(cx, |this, cx| {
                 match result {
@@ -307,9 +360,7 @@ impl StartupPage {
                         this.say(text::not_switched(&name, &refusal), is_problem);
                     }
                 }
-                // Also after a failure: the list may be out of date.
-                this.read(cx);
-                cx.notify();
+                this.show(list, cx);
                 // This task is what `changing` holds, and it is done after this.
                 this.changing = None;
             });
@@ -385,35 +436,33 @@ impl StartupPage {
         ((height / ROW_HEIGHT) as isize - 1).max(1)
     }
 
-    fn commands(&self) -> Vec<Command> {
+    pub(crate) fn commands(&self) -> Vec<Command> {
         let row = self.selected_row();
-        let can_switch = row.is_some_and(|row| row.entry.switch.is_some());
-        let can_locate = row.is_some_and(|row| row.file().is_some());
-        let commands = [(Command::Toggle, can_switch), (Command::Locate, can_locate)];
-        let possible = commands.into_iter().filter(|(_, is_possible)| *is_possible);
-        possible.map(|(command, _)| command).collect()
+        let switch = row.and_then(|row| row.entry.switch).map(Switch::other);
+        let file = row.and_then(Row::file);
+        let commands = [switch.map(Command::Switch), file.map(|_| Command::Locate)];
+        commands.into_iter().flatten().collect()
     }
 
     pub(crate) fn name_of(&self, command: Command) -> String {
         match command {
             Command::Locate => text::LOCATE.into(),
-            Command::Toggle => {
+            Command::Switch(switch) => {
                 let row = self.selected_row();
-                let switch = row.and_then(|row| row.entry.switch).map(Switch::other);
                 let is_shared = row.is_some_and(|row| row.entry.key.source.is_for_everyone());
                 let shield = if is_shared && self.services.elevation.is_some() {
                     "🛡 "
                 } else {
                     ""
                 };
-                format!("{shield}{}", text::switch(switch))
+                format!("{shield}{}", text::switch(Some(switch)))
             }
         }
     }
 
     fn perform(&mut self, command: Command, cx: &mut Context<Self>) {
         match command {
-            Command::Toggle => self.toggle(cx),
+            Command::Switch(switch) => self.switch(switch, cx),
             Command::Locate => self.locate(cx),
         }
     }
@@ -469,12 +518,13 @@ impl StartupPage {
     fn render_toolbar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let buttons = self.commands().into_iter().map(|command| {
             let name = self.name_of(command);
-            let id = match command {
-                Command::Toggle => "startup-toggle",
-                Command::Locate => "startup-locate",
+            let (id, focus) = match command {
+                Command::Switch(_) => ("startup-toggle", &self.toggle_focus),
+                Command::Locate => ("startup-locate", &self.locate_focus),
             };
             button(id, name.clone(), theme)
                 .debug_selector(|| id.into())
+                .track_focus(focus)
                 .px_3()
                 .py_1()
                 .border_color(theme.border)
@@ -509,7 +559,7 @@ impl StartupPage {
         .track_scroll(&self.scroll)
         .size_full();
         let nothing = match (self.is_read, self.rows.is_empty()) {
-            _ if !self.lines.is_empty() => None,
+            _ if !self.lines.is_empty() || self.is_broken => None,
             (false, _) => Some(text::STARTUP_READING),
             (true, true) => Some(text::NO_STARTUP),
             (true, false) => Some(text::NO_STARTUP_MATCH),
@@ -582,6 +632,8 @@ impl StartupPage {
         let key = row.entry.key.clone();
         let is_off = row.entry.switch != Some(Switch::On);
         let icon = match &row.entry.file {
+            // Windows may ask another computer for the icon that a link names.
+            StartupFile::Found(path) if is_link(path) => None,
             StartupFile::Found(path) => self.icons.borrow_mut().get(&row.folded.app, path),
             // Nothing to read, or too far away to read it only for its icon.
             StartupFile::Missing(_) | StartupFile::Remote(_) => None,
@@ -815,32 +867,25 @@ impl StartupPage {
 impl Render for StartupPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window.appearance());
+        let commands = self.commands();
+        let can_switch = matches!(commands.first(), Some(Command::Switch(_)));
+        let can_locate = commands.contains(&Command::Locate);
+        // A button that goes away must not take the keys with it.
+        if (!can_switch && self.toggle_focus.is_focused(window))
+            || (!can_locate && self.locate_focus.is_focused(window))
+        {
+            self.go_to_list(window, cx);
+        }
         let titles = [text::STATE, text::SOURCE, text::PROGRAM];
         let header = columns(
             div().px_2().child(text::NAME),
             titles.map(|title| div().px_2().child(title)),
         );
         div()
-            .key_context("StartupPage")
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.read(cx)))
-            .on_action(cx.listener(|this, _: &GoToFilter, window, cx| {
-                window.focus(&this.filter.focus_handle(cx), cx);
-            }))
-            .on_action(cx.listener(|this, _: &GoToList, window, cx| {
-                window.focus(&this.list_focus, cx);
-            }))
-            .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                let cleared = this
-                    .filter
-                    .update(cx, |filter, cx| filter.clear(window, cx));
-                if !cleared {
-                    window.focus(&this.list_focus, cx);
-                }
-            }))
             .child(self.render_toolbar(theme, cx))
             .child(
                 header

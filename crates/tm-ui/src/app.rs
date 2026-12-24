@@ -27,7 +27,7 @@ use crate::input::{self, Changed, TextInput};
 use crate::list::{self, Grab};
 use crate::menu::{self, Menu};
 use crate::overview;
-use crate::startup::{self, OpenSettings, StartupPage, StartupServices};
+use crate::startup::{self, OpenSettings, Refresh, StartupPage, StartupServices};
 use crate::table::{Layout, Table};
 use crate::text;
 use crate::theme::Theme;
@@ -548,13 +548,33 @@ impl Render for TaskManager {
             .text_size(px(14.0))
             .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                if this.page == Page::Startup {
+                    this.startup.update(cx, |startup, cx| startup.read(cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &GoToFilter, window, cx| {
+                if this.page == Page::Startup {
+                    this.startup
+                        .update(cx, |startup, cx| startup.go_to_filter(window, cx));
+                    return;
+                }
                 window.focus(&this.filter.focus_handle(cx), cx);
             }))
             .on_action(cx.listener(|this, _: &GoToList, window, cx| {
+                if this.page == Page::Startup {
+                    this.startup
+                        .update(cx, |startup, cx| startup.go_to_list(window, cx));
+                    return;
+                }
                 window.focus(&this.list_focus, cx);
             }))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.page == Page::Startup {
+                    this.startup
+                        .update(cx, |startup, cx| startup.escape(window, cx));
+                    return;
+                }
                 let cleared = this
                     .filter
                     .update(cx, |filter, cx| filter.clear(window, cx));

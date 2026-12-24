@@ -7,6 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,11 +16,11 @@ use tm_collector::{
 };
 use tm_core::{StartupSource, Switch, programs, read_switch, write_switch};
 use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
-use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, GetDriveTypeW};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::{REG_BINARY, REG_EXPAND_SZ, REG_SZ};
-use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
+use windows::Win32::System::WindowsProgramming::{DRIVE_NO_ROOT_DIR, DRIVE_REMOTE};
 use windows::Win32::UI::Shell::{
     FOLDERID_CommonStartup, FOLDERID_Startup, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
 };
@@ -358,7 +359,7 @@ fn look_for(program: &Path) -> Option<PathBuf> {
 
 /// Whether a file is there, by its whole path.
 fn look_at(path: PathBuf) -> StartupFile {
-    let look = if is_remote(&path) {
+    let look = if !path.is_absolute() || is_remote(&path) {
         StartupFile::Remote
     } else if is_file(&path) {
         StartupFile::Found
@@ -370,7 +371,9 @@ fn look_at(path: PathBuf) -> StartupFile {
 
 /// Does not follow links: those of apps from Microsoft Store cannot be followed.
 fn is_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|file| !file.is_dir())
+    // A link to a folder is not a folder to Rust, but Windows marks it as one.
+    fs::symlink_metadata(path)
+        .is_ok_and(|file| file.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 == 0)
 }
 
 /// Whether looking at the path would ask another computer, or something that is no disk.
@@ -382,7 +385,9 @@ fn is_remote(path: &Path) -> bool {
         Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
             let root = HSTRING::from(format!(r"{}:\", char::from(letter)));
             // SAFETY: `root` ends with a zero and lives until after the call.
-            unsafe { GetDriveTypeW(&root) == DRIVE_REMOTE }
+            let kind = unsafe { GetDriveTypeW(&root) };
+            // A drive that is not there may be one of another computer that is away.
+            kind == DRIVE_REMOTE || kind == DRIVE_NO_ROOT_DIR
         }
         _ => true,
     }
@@ -783,6 +788,74 @@ mod tests {
             world.key_to_read(r"user\Explorer\StartupApproved\StartupFolder"),
             []
         );
+    }
+
+    /// Reads and writes nothing. These places decide what a switch changes.
+    #[test]
+    fn real_places_are_those_of_windows() {
+        let store = WindowsStartup::new();
+        let run = |hive, path: &str| (Some((hive, path.to_owned())), None);
+        let folder = |id| (None, Some(id));
+        for (source, origin, hive, list) in [
+            (
+                StartupSource::User,
+                run(Hive::User, r"Software\Microsoft\Windows\CurrentVersion\Run"),
+                Hive::User,
+                "Run",
+            ),
+            (
+                StartupSource::UserFolder,
+                folder(GUID::from_u128(0xb97d20bb_f46a_4c97_ba10_5e3608430854)),
+                Hive::User,
+                "StartupFolder",
+            ),
+            (
+                StartupSource::Machine,
+                run(
+                    Hive::Machine,
+                    r"Software\Microsoft\Windows\CurrentVersion\Run",
+                ),
+                Hive::Machine,
+                "Run",
+            ),
+            (
+                StartupSource::Machine32,
+                run(
+                    Hive::Machine,
+                    r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+                ),
+                Hive::Machine,
+                "Run32",
+            ),
+            (
+                StartupSource::MachineFolder,
+                folder(GUID::from_u128(0x82a5ea35_d9cd_47c5_9629_e15d2f714e6e)),
+                Hive::Machine,
+                "StartupFolder",
+            ),
+        ] {
+            let found = match store.origin(source) {
+                Origin::Registry(hive, path) => (Some((hive, path)), None),
+                Origin::Folder(Folder::Known(id)) => (None, Some(*id)),
+                Origin::Folder(Folder::At(_)) => (None, None),
+            };
+            assert_eq!(found, origin, "{source:?}");
+            let approved = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\";
+            let approved = (hive, format!("{approved}{list}"));
+            assert_eq!(store.approved(source), approved, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn target_that_may_be_far_away_is_not_looked_at() {
+        for target in [
+            r"\??\UNC\nowhere.invalid\a\b.exe",
+            r"a.exe",
+            r"\\nowhere.invalid\a\b.exe",
+        ] {
+            let look = look_at(PathBuf::from(target));
+            assert!(matches!(look, StartupFile::Remote(_)), "{target}");
+        }
     }
 
     /// Reads the real places, and changes nothing. What is there differs from computer to computer.

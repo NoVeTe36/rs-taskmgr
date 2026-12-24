@@ -228,9 +228,9 @@ pub const STARTUP: &str = "Khởi động cùng Windows";
 pub const STARTUP_FILTER: &str = "Lọc theo tên (Ctrl+F)";
 pub const STARTUP_READING: &str = "Đang đọc danh sách…";
 pub const STARTUP_NOT_READ: &str = "Không đọc được danh sách vì app gặp lỗi. Bấm F5 để thử lại.";
-pub const NO_STARTUP: &str = "Không có app nào khởi động cùng Windows.";
+pub const NO_STARTUP: &str = "Danh sách trống.";
 pub const NO_STARTUP_MATCH: &str = "Không có app nào khớp";
-pub const STARTUP_NOTE: &str = "Chưa gồm app từ Microsoft Store. Bật, tắt có hiệu lực từ lần đăng nhập sau; app đang chạy không bị đóng.";
+pub const STARTUP_NOTE: &str = "Chưa gồm app từ Microsoft Store và tác vụ của Task Scheduler. Bật, tắt có hiệu lực từ lần đăng nhập sau; app đang chạy không bị đóng.";
 pub const STARTUP_SETTINGS: &str = "Mở trong Cài đặt Windows";
 pub const SETTINGS_NOT_OPENED: &str = "Không mở được Cài đặt Windows";
 pub const NAME: &str = "Tên";
@@ -267,7 +267,7 @@ pub fn missing(path: &str) -> String {
 
 #[must_use]
 pub fn remote(path: &str) -> String {
-    format!("{path} (ở máy khác, chưa kiểm tra)")
+    format!("{path} (không ở ổ đĩa của máy này, chưa kiểm tra)")
 }
 
 #[must_use]
@@ -283,8 +283,8 @@ pub fn switching(name: &str, to: Switch, is_elevated: bool) -> String {
 #[must_use]
 pub fn switched(name: &str, to: Switch) -> String {
     match to {
-        Switch::On => format!("Đã bật {name}. App sẽ tự chạy từ lần đăng nhập sau."),
-        Switch::Off => format!("Đã tắt {name}. App sẽ không tự chạy từ lần đăng nhập sau."),
+        Switch::On => format!("Đã bật mục {name}, có hiệu lực từ lần đăng nhập sau."),
+        Switch::Off => format!("Đã tắt mục {name}, có hiệu lực từ lần đăng nhập sau."),
     }
 }
 
@@ -300,7 +300,7 @@ pub fn not_switched(name: &str, refusal: &Refusal) -> String {
             }
             StartupError::Gone => format!("{name} không còn trong danh sách khởi động."),
             StartupError::Unknown => format!(
-                "Windows ghi trạng thái của {name} theo cách app này chưa hiểu, nên app không đổi."
+                "Trạng thái của {name} không đọc được hoặc app này chưa hiểu, nên app không đổi."
             ),
             error => format!("Không đổi được {name} ({}).", startup_error(error)),
         },

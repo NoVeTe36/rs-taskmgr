@@ -11,6 +11,8 @@ use crate::startup::Command;
 pub struct FakeStartup {
     /// While a test holds this lock, reading and switching hang.
     list: Mutex<StartupList>,
+    /// While a test holds this lock, only reading hangs.
+    slow_read: Mutex<()>,
     reads: AtomicU32,
     calls: Mutex<Vec<(&'static str, StartupKey, Switch)>>,
     refusal: Mutex<Option<StartupError>>,
@@ -58,6 +60,7 @@ impl FakeStartup {
 
 impl StartupStore for FakeStartup {
     fn read(&self) -> StartupList {
+        drop(self.slow_read.lock().unwrap());
         let list = self.list.lock().unwrap().clone();
         self.reads.fetch_add(1, Ordering::Relaxed);
         list
@@ -213,7 +216,7 @@ fn space_turns_off_and_on(cx: &mut TestAppContext) {
     test.wait_for_change(2);
     assert_eq!(test.page(StartupPage::texts)[1][1], "Tắt");
     let (message, is_problem) = test.message().unwrap();
-    assert!(message.starts_with("Đã tắt beta."), "{message}");
+    assert!(message.starts_with("Đã tắt mục beta,"), "{message}");
     assert!(!is_problem);
     test.cx.simulate_keystrokes("space");
     test.wait_for_change(3);
@@ -243,7 +246,7 @@ fn shared_entry_asks_windows_once(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
     test.open_startup(entries());
     test.click("startup-row-0");
-    let name = test.page(|page| page.name_of(Command::Toggle));
+    let name = test.page(|page| page.name_of(Command::Switch(Switch::On)));
     assert_eq!(name, "🛡 Bật");
     test.click("startup-toggle");
     test.wait_for_change(2);
@@ -424,4 +427,109 @@ fn question_does_not_come_up_on_the_other_page(cx: &mut TestAppContext) {
         let action = view.action.as_ref();
         action.is_some_and(|action| action.state == State::StillOpen)
     });
+}
+
+/// Until the list is there again, the row still shows the old state.
+#[gpui::test]
+fn second_press_waits_for_the_new_list(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.open_startup(entries());
+    test.click("startup-row-1");
+    let startup = test.startup.clone();
+    let slow = startup.slow_read.lock().unwrap();
+    test.cx.simulate_keystrokes("space");
+    let deadline = Instant::now() + PATIENCE;
+    while startup.calls().is_empty() {
+        assert!(Instant::now() < deadline, "not switched");
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread::sleep(QUIET);
+    test.cx.run_until_parked();
+    test.cx.simulate_keystrokes("space f5");
+    test.cx.run_until_parked();
+    assert_eq!(startup.calls().len(), 1);
+    drop(slow);
+    test.wait_for_change(2);
+    assert_eq!(test.page(StartupPage::texts)[1][1], "Tắt");
+}
+
+#[gpui::test]
+fn open_menu_does_what_it_says(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.open_startup(entries());
+    test.click("startup-row-1");
+    test.cx.simulate_keystrokes("f5 shift-f10");
+    test.startup.list.lock().unwrap().entries[0].switch = Some(Switch::Off);
+    let page = test.view.read_with(test.cx, |view, _| view.startup.clone());
+    page.update(test.cx, |page, cx| page.read(cx));
+    test.wait_for_page(|page| page.texts()[1][1] == "Tắt");
+    test.cx.simulate_keystrokes("down enter");
+    test.wait_for_page(StartupPage::is_quiet);
+    let expected = [("app", "beta".into(), Switch::Off)];
+    assert_eq!(test.startup.calls(), expected);
+}
+
+#[gpui::test]
+fn keys_work_wherever_the_focus_is(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.open_startup(entries());
+    test.cx.simulate_keystrokes("ctrl-f shift-tab ctrl-f");
+    test.cx.simulate_input("alp");
+    assert_eq!(test.page(|page| page.lines.len()), 1);
+    test.cx.simulate_keystrokes("escape shift-tab f5");
+    test.wait_for_change(2);
+}
+
+#[gpui::test]
+fn button_that_goes_away_gives_the_focus_back(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.open_startup(entries());
+    test.click("startup-row-1");
+    test.startup.list.lock().unwrap().entries.remove(0);
+    *test.startup.refusal.lock().unwrap() = Some(StartupError::Gone);
+    test.click("startup-toggle");
+    test.wait_for_page(|page| page.is_quiet() && page.lines.len() == 2);
+    test.cx.simulate_keystrokes("down");
+    test.wait_for_page(|page| page.commands().len() == 2);
+}
+
+#[gpui::test]
+fn result_waits_for_the_user_to_come_back(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.open_startup(entries());
+    test.click("startup-row-1");
+    *test.startup.refusal.lock().unwrap() = Some(StartupError::NotKept);
+    let startup = test.startup.clone();
+    let hanging = startup.list.lock().unwrap();
+    test.cx.simulate_keystrokes("space");
+    test.click("page-Processes");
+    drop(hanging);
+    test.wait_for_change(2);
+    test.click("page-Startup");
+    assert!(test.message().unwrap().0.contains("không giữ"));
+    test.click("page-Processes");
+    test.click("page-Startup");
+    assert_eq!(test.message(), None, "seen already");
+}
+
+/// Windows may ask another computer for the icon of a link.
+#[gpui::test]
+fn link_gets_no_icon(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    let link = |name: &str| {
+        let mut link = entry(StartupSource::UserFolder, name, Some(Switch::On));
+        link.file = StartupFile::Found(OsStr::new(&format!(r"C:\{name}")).into());
+        link
+    };
+    test.open_startup(vec![
+        link("a.URL"),
+        link("b.lnk"),
+        entry(StartupSource::User, "z", None),
+    ]);
+    let deadline = Instant::now() + PATIENCE;
+    while test.icons_asked.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "no icon at all");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(*test.icons_asked.lock().unwrap(), [r"C:\z.exe"]);
 }
