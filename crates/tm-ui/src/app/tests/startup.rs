@@ -181,12 +181,11 @@ fn page_is_read_when_it_is_opened(cx: &mut TestAppContext) {
 fn processes_rest_while_nobody_sees_them(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
     test.open_startup(entries());
-    thread::sleep(QUIET);
-    let samples = test.world.samples();
-    thread::sleep(QUIET);
-    assert_eq!(test.world.samples(), samples);
+    let pace = |test: &Test| test.view.read_with(test.cx, |view, _| view.pace());
+    assert_eq!(pace(&test), Pace::Paused);
     test.click("page-Processes");
     let shown = test.view.read_with(test.cx, |view, _| view.shown);
+    assert_eq!(pace(&test), FIRST_RHYTHM.pace());
     test.wait_until(|view| view.shown > shown);
     assert!(test.cx.debug_bounds("row-0").is_some());
     test.cx.simulate_keystrokes("down");
