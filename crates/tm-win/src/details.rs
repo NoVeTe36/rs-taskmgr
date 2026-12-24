@@ -1,18 +1,15 @@
 use std::ffi::OsString;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use tm_collector::{Details, DetailsError, ProcessDetails};
 use tm_core::ProcessKey;
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
 use windows::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, HANDLE, STATUS_ACCESS_DENIED, STATUS_NOT_FOUND,
-    STATUS_PROCESS_IS_TERMINATING,
+    ERROR_ACCESS_DENIED, STATUS_ACCESS_DENIED, STATUS_NOT_FOUND, STATUS_PROCESS_IS_TERMINATING,
 };
-use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-use windows::Win32::System::Threading::{GetCurrentProcess, IsWow64Process, OpenProcessToken};
+use windows::Win32::System::Threading::IsWow64Process;
 use windows::core::BOOL;
 
-use crate::process::{OpenError, Process, os_string};
+use crate::process::{OpenError, Process, is_elevated, os_string};
 
 /// A `UNICODE_STRING`, then at most 64 KB of text with its terminator.
 const COMMAND_LINE_BYTES: usize = 16 + 64 * 1024 + 8;
@@ -113,25 +110,4 @@ fn is_32_bit(process: &Process) -> windows::core::Result<bool> {
     // SAFETY: the handle is open and `is_wow64` is live.
     unsafe { IsWow64Process(process.handle(), &mut is_wow64) }?;
     Ok(is_wow64.as_bool())
-}
-
-fn is_elevated() -> windows::core::Result<bool> {
-    let mut token = HANDLE::default();
-    // SAFETY: the pseudo handle is always valid and `token` is live.
-    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }?;
-    // SAFETY: the handle was just opened here and has no other owner.
-    let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
-    let mut elevation = TOKEN_ELEVATION::default();
-    let mut length = 0;
-    // SAFETY: `token` is open, `elevation` is writable for the size given and `length` is live.
-    unsafe {
-        GetTokenInformation(
-            HANDLE(token.as_raw_handle()),
-            TokenElevation,
-            Some((&raw mut elevation).cast()),
-            size_of::<TOKEN_ELEVATION>() as u32,
-            &mut length,
-        )
-    }?;
-    Ok(elevation.TokenIsElevated != 0)
 }

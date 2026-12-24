@@ -5,6 +5,7 @@
 
 // Offsets in an entry.
 const NEXT_ENTRY_OFFSET: usize = 0;
+const NUMBER_OF_THREADS: usize = 4;
 const CREATE_TIME: usize = 32;
 const USER_TIME: usize = 40;
 const KERNEL_TIME: usize = 48;
@@ -18,6 +19,14 @@ const READ_TRANSFER_COUNT: usize = 232;
 const WRITE_TRANSFER_COUNT: usize = 240;
 /// Size of an entry without its threads and its name.
 const FIXED_SIZE: usize = 256;
+
+// The threads of a process follow its entry, each with these fields.
+const THREAD_SIZE: usize = 80;
+const THREAD_STATE: usize = 68;
+const THREAD_WAIT_REASON: usize = 72;
+const WAITING: [u8; 4] = 5u32.to_le_bytes();
+/// `Suspended` and `WrSuspended`.
+const SUSPENDED: [[u8; 4]; 2] = [5u32.to_le_bytes(), 12u32.to_le_bytes()];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ParseError {
@@ -47,6 +56,20 @@ pub(crate) struct Entry<'a> {
     pub process: RawProcessNumbers,
     /// Little-endian UTF-16, not always valid. An even number of bytes.
     pub name_utf16: &'a [u8],
+    /// [`THREAD_SIZE`] bytes for each thread.
+    threads: &'a [u8],
+}
+
+impl Entry<'_> {
+    /// Whether every thread waits to be resumed.
+    pub fn is_suspended(&self) -> bool {
+        let (threads, _) = self.threads.as_chunks::<THREAD_SIZE>();
+        let is_suspended = |thread: &[u8; THREAD_SIZE]| {
+            thread[THREAD_STATE..].starts_with(&WAITING)
+                && SUSPENDED.contains(&[0, 1, 2, 3].map(|at| thread[THREAD_WAIT_REASON + at]))
+        };
+        !threads.is_empty() && threads.iter().all(is_suspended)
+    }
 }
 
 /// Reads the entries of `buffer`, which was filled when it was at address `base`.
@@ -92,6 +115,10 @@ fn entry(
             .filter(|name| name.len().is_multiple_of(2))
             .ok_or(ParseError::NameOutside { offset })?
     };
+    let count = (number(fields, NUMBER_OF_THREADS) as u32 as usize).saturating_mul(THREAD_SIZE);
+    let after = buffer.get(offset + FIXED_SIZE..).unwrap_or_default();
+    // Only one action needs them, so a strange count is no reason to give up the list.
+    let threads = after.get(..count).unwrap_or_default();
     let process = RawProcessNumbers {
         // Process ids are 32-bit numbers in pointer-sized fields.
         pid: number(fields, UNIQUE_PROCESS_ID) as u32,
@@ -108,6 +135,7 @@ fn entry(
         Entry {
             process,
             name_utf16,
+            threads,
         },
         step,
     ))
@@ -250,6 +278,24 @@ mod tests {
     fn longest_name_is_read_whole() {
         let name = utf16(&"x".repeat(32_767));
         assert_eq!(read(&list(&[&name])).unwrap()[0].name_utf16, name);
+    }
+
+    #[test]
+    fn suspended_means_every_thread() {
+        let threads = |states: &[(u32, u32)]| {
+            let mut entry = vec![0; FIXED_SIZE + states.len() * THREAD_SIZE];
+            entry[NUMBER_OF_THREADS] = states.len() as u8;
+            for (thread, (state, reason)) in states.iter().enumerate() {
+                let start = FIXED_SIZE + thread * THREAD_SIZE;
+                let state = u64::from(*reason) << 32 | u64::from(*state);
+                put(&mut entry, start + THREAD_STATE, state);
+            }
+            read(&entry).unwrap()[0].is_suspended()
+        };
+        assert!(threads(&[(5, 5), (5, 5)]));
+        assert!(!threads(&[(5, 5), (5, 6)]), "one waits for something else");
+        assert!(!threads(&[(2, 5)]), "runs");
+        assert!(!threads(&[]));
     }
 
     #[test]

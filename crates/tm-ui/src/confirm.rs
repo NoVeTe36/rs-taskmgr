@@ -1,0 +1,125 @@
+//! The question before an action that can cost the user something.
+
+use gpui::{
+    AnyElement, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Role, Window, div,
+    prelude::*, px, rgba,
+};
+
+use crate::actions::State;
+use crate::app::{Escape, GoToFilter, NextControl, PreviousControl, TaskManager};
+use crate::control::button;
+use crate::text;
+use crate::theme::Theme;
+
+/// The two answers.
+pub struct Question {
+    pub yes: FocusHandle,
+    pub no: FocusHandle,
+}
+
+impl Question {
+    pub fn new(cx: &mut Context<TaskManager>) -> Self {
+        let answer = || cx.focus_handle().tab_index(0).tab_stop(true);
+        Self {
+            yes: answer(),
+            no: answer(),
+        }
+    }
+
+    fn other(&self, window: &mut Window, cx: &mut Context<TaskManager>) {
+        let other = if self.yes.is_focused(window) {
+            &self.no
+        } else {
+            &self.yes
+        };
+        window.focus(other, cx);
+    }
+}
+
+impl TaskManager {
+    /// Covers the window, and keeps mouse and keyboard from everything below.
+    pub(crate) fn render_question(
+        &self,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let action = self.action.as_ref()?;
+        if action.state != State::Asking {
+            return None;
+        }
+        let (question, cost) = text::question(action.verb, &action.name, action.keys.len());
+        let verb = text::verb(action.verb);
+        let answer = |id: &'static str, name: &'static str, focus: &FocusHandle| {
+            button(id, name, theme)
+                .debug_selector(|| id.into())
+                .track_focus(focus)
+                .px_4()
+                .py_1()
+                .border_color(theme.border)
+                .child(name)
+        };
+        let panel = div()
+            .id("question")
+            .debug_selector(|| "question".into())
+            .role(Role::AlertDialog)
+            .aria_label(format!("{question} {cost}"))
+            .w(px(440.0))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .rounded(px(8.0))
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.border)
+            // A press beside the buttons is not a press beside the question.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().text_size(px(16.0)).child(question))
+            .child(cost)
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        answer("yes", verb, &self.question.yes)
+                            .bg(theme.selected)
+                            .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
+                    )
+                    .child(
+                        answer("no", text::CANCEL, &self.question.no)
+                            .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
+                    ),
+            );
+        let cover = div()
+            .id("cover")
+            .key_context("Question")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000066))
+            // The key that led here may still be down, and must not answer the question.
+            .capture_key_down(|event: &KeyDownEvent, _, cx| {
+                if event.is_held {
+                    cx.stop_propagation();
+                }
+            })
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.dismiss(window, cx)))
+            .on_action(cx.listener(|this, _: &NextControl, window, cx| {
+                this.question.other(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousControl, window, cx| {
+                this.question.other(window, cx);
+            }))
+            .on_action(|_: &GoToFilter, _, _| {})
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| this.dismiss(window, cx)),
+            )
+            .child(panel);
+        Some(cover.into_any_element())
+    }
+}

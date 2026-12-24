@@ -1,24 +1,31 @@
 use gpui::{
-    AnyElement, App, Context, DispatchPhase, KeyBinding, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Role, ScrollStrategy, actions, canvas, div, point, prelude::*, px,
-    uniform_list,
+    AccessibleAction, AnyElement, App, Context, DispatchPhase, KeyBinding, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, ScrollStrategy, Window, actions, canvas,
+    div, img, point, prelude::*, px, uniform_list,
 };
 use tm_core::Column;
 
+use crate::actions::Verb;
 use crate::app::TaskManager;
 use crate::control::button;
 use crate::scrollbar::{Thumb, thumb};
-use crate::table::{Cells, Line, Step};
+use crate::table::{Cells, Item, Line, Step};
 use crate::text;
 use crate::theme::Theme;
 
 const ROW_HEIGHT: Pixels = px(28.0);
 const INDENT: f32 = 16.0;
+const ICON_SIZE: Pixels = px(16.0);
 /// Deeper lines are not indented further, so that their names stay in the column.
 const DEEPEST_INDENT: u16 = 12;
 const SCROLLBAR_WIDTH: Pixels = px(12.0);
 
-actions!(list, [Up, Down, PageUp, PageDown, First, Last, Out, In]);
+actions!(
+    list,
+    [
+        Up, Down, PageUp, PageDown, First, Last, Out, In, Close, End, OpenMenu
+    ]
+);
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some("List");
@@ -31,6 +38,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("end", Last, context),
         KeyBinding::new("left", Out, context),
         KeyBinding::new("right", In, context),
+        KeyBinding::new("delete", Close, context),
+        KeyBinding::new("shift-delete", End, context),
+        KeyBinding::new("menu", OpenMenu, context),
+        KeyBinding::new("shift-f10", OpenMenu, context),
     ]);
 }
 
@@ -90,6 +101,17 @@ impl TaskManager {
                     .on_action(cx.listener(|this, _: &PageDown, _, cx| {
                         this.step(Step::PageDown(this.page()), cx);
                     }))
+                    .on_action(cx.listener(|this, _: &Close, window, cx| {
+                        this.act_on_selected(Verb::Close, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &End, window, cx| {
+                        this.act_on_selected(Verb::End, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &OpenMenu, window, cx| {
+                        if let Some(position) = this.selected_position() {
+                            this.open_menu(position, window, cx);
+                        }
+                    }))
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -147,7 +169,7 @@ impl TaskManager {
     }
 
     fn render_line(
-        &self,
+        &mut self,
         position: usize,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -181,6 +203,15 @@ impl TaskManager {
         let cell = |(_, value): (Column, String)| div().w_full().px_2().text_right().child(value);
 
         let arrow = self.render_arrow(position, line, &item, theme, cx);
+        let program = self.table.program(position);
+        let icon = program.and_then(|(app, path)| self.icons.get(app, path));
+        // Takes its place before it is there, so that the names stay in line.
+        let icon = div()
+            .debug_selector(|| format!("icon-{position}"))
+            .size(ICON_SIZE)
+            .mr(px(6.0))
+            .flex_none()
+            .children(icon.map(|icon| img(icon).size_full()));
         let depth = f32::from(line.depth().min(DEEPEST_INDENT));
         let name = div()
             .flex()
@@ -188,6 +219,7 @@ impl TaskManager {
             .overflow_hidden()
             .pl(px(4.0 + INDENT * depth))
             .child(arrow)
+            .child(icon)
             .child(div().flex_1().min_w_0().truncate().child(name));
         let row = columns(name, numbers.map(cell))
             .id(position)
@@ -202,13 +234,28 @@ impl TaskManager {
             .h(ROW_HEIGHT)
             .when(selected, |row| row.bg(theme.selected))
             .when(!selected, |row| row.hover(|row| row.bg(theme.hover)))
+            .on_a11y_action(AccessibleAction::Click, {
+                let (view, item) = (cx.weak_entity(), item.clone());
+                move |_, window, cx| {
+                    // Fails only when the view is gone.
+                    let _ = view.update(cx, |this, cx| this.select(&item, window, cx));
+                }
+            })
             // On the press and not on the release: by then another process may be here.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                    window.focus(&this.list_focus, cx);
-                    this.table.select(Some(item.clone()));
-                    cx.notify();
+                cx.listener({
+                    let item = item.clone();
+                    move |this, _: &MouseDownEvent, window, cx| this.select(&item, window, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.select(&item, window, cx);
+                    this.open_menu(event.position, window, cx);
+                    // The press would give the focus back to the list.
+                    window.prevent_default();
                 }),
             );
         Some(row.into_any_element())
@@ -219,7 +266,7 @@ impl TaskManager {
         &self,
         position: usize,
         line: Line,
-        item: &crate::table::Item,
+        item: &Item,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -228,7 +275,7 @@ impl TaskManager {
             .w(px(INDENT))
             .flex_none()
             .text_color(theme.muted);
-        let Some(open) = line.open() else {
+        let Some(open) = line.open().filter(|_| self.table.can_fold()) else {
             return space;
         };
         let item = item.clone();
@@ -247,6 +294,28 @@ impl TaskManager {
                 }),
             )
             .child(if open { "▾" } else { "▸" })
+    }
+
+    fn select(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.list_focus, cx);
+        self.table.select(Some(item.clone()));
+        cx.notify();
+    }
+
+    fn act_on_selected(&mut self, verb: Verb, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(subject) = self.table.subject() {
+            self.act(verb, &subject, window, cx);
+        }
+    }
+
+    /// Below the start of the selected line, or as near as the list goes.
+    fn selected_position(&self) -> Option<Point<Pixels>> {
+        let line = self.table.selected_line()?;
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        let (list, offset) = (handle.bounds(), handle.offset().y);
+        let below = ROW_HEIGHT * (line + 1) as f32 + offset;
+        let down = below.clamp(px(0.0), list.size.height);
+        Some(list.origin + point(px(4.0 + INDENT), down))
     }
 
     fn step(&mut self, step: Step, cx: &mut Context<Self>) {

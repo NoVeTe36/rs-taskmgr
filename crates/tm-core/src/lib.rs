@@ -8,17 +8,21 @@
 mod differ;
 mod folded;
 mod group;
+mod history;
 mod sample;
 mod snapshot;
+mod targets;
 mod tree;
 mod view;
 
 pub use differ::{Differ, LONGEST_GAP};
 pub use folded::Folded;
 pub use group::{AppGroup, group_by_app};
+pub use history::{HISTORY, History, Series};
 pub use sample::{
     Memory, ProcessKey, RawAdapter, RawCore, RawDisk, RawProcess, RawSample, RawSystem,
 };
 pub use snapshot::{Change, DiskRate, NetworkRate, ProcessRow, Snapshot, SystemRow};
+pub use targets::{Target, family, is_system, targets};
 pub use tree::find_parents;
 pub use view::{Column, Sort, TreeRow, arrange, arrange_tree};

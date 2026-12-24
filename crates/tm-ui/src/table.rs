@@ -5,8 +5,8 @@ use std::ffi::OsStr;
 use std::sync::Arc;
 
 use tm_core::{
-    AppGroup, Column, ProcessKey, ProcessRow, Snapshot, Sort, SystemRow, arrange, arrange_tree,
-    group_by_app,
+    AppGroup, Column, ProcessKey, ProcessRow, Snapshot, Sort, SystemRow, Target, arrange,
+    arrange_tree, group_by_app,
 };
 
 use crate::format;
@@ -79,6 +79,15 @@ pub enum Step {
 
 /// Of file names. Windows itself stops at 255.
 const NAME_LIMIT: usize = 260;
+
+/// What an action is about, settled when the user points at it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Subject {
+    pub target: Target,
+    pub name: String,
+    /// The program file, if Windows tells.
+    pub path: Option<Arc<OsStr>>,
+}
 
 /// What the selected line stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,6 +233,17 @@ impl Table {
         })
     }
 
+    /// The program of a line: its folded path, and the path itself, if Windows tells.
+    #[must_use]
+    pub fn program(&self, line: usize) -> Option<(&Arc<OsStr>, &Arc<OsStr>)> {
+        let row = match *self.lines.get(line)? {
+            Line::Process { row, .. } => row,
+            Line::App { group, .. } => *self.groups.get(group)?.members.first()?,
+        };
+        let row = self.snapshot.processes.get(row)?;
+        Some((&row.folded.app, row.image_path.as_ref()?))
+    }
+
     #[must_use]
     pub fn item(&self, line: usize) -> Option<Item> {
         Some(match *self.lines.get(line)? {
@@ -264,6 +284,42 @@ impl Table {
                 }
             }
         })
+    }
+
+    /// What an action on the selected line is about.
+    #[must_use]
+    pub fn subject(&self) -> Option<Subject> {
+        let line = *self.lines.get(self.selected_line()?)?;
+        Some(match line {
+            Line::Process { row, .. } => {
+                let row = self.snapshot.processes.get(row)?;
+                Subject {
+                    target: Target::Process(row.key),
+                    name: format::shown_text(&row.name, NAME_LIMIT),
+                    path: row.image_path.clone(),
+                }
+            }
+            Line::App { group, .. } => {
+                let group = self.groups.get(group)?;
+                let first = self.snapshot.processes.get(*group.members.first()?)?;
+                Subject {
+                    target: Target::App(group.app.clone()),
+                    name: format::shown_text(&group.name, NAME_LIMIT),
+                    path: first.image_path.clone(),
+                }
+            }
+        })
+    }
+
+    #[must_use]
+    pub fn rows(&self) -> &[ProcessRow] {
+        &self.snapshot.processes
+    }
+
+    /// Whether lines can be opened and closed. A filter shows every match anyway.
+    #[must_use]
+    pub fn can_fold(&self) -> bool {
+        self.filter.is_empty()
     }
 
     #[must_use]
@@ -394,10 +450,22 @@ impl Table {
             Layout::Apps => self.arrange_apps(rows),
         }
         let selected = self.selected.take().map(|(item, _)| item);
-        self.select(selected);
+        self.select(selected.map(|item| self.last_of_its_app(item)));
         // Opened apps are few and may come back; processes that ended never do.
         self.closed
             .retain(|key| rows.iter().any(|row| row.key == *key));
+    }
+
+    /// The process that is left of an app, if it is the only one and so has the line of the app.
+    fn last_of_its_app(&self, item: Item) -> Item {
+        let Item::App(app) = &item else {
+            return item;
+        };
+        let group = self.groups.iter().find(|group| group.app == *app);
+        match group.map(|group| &group.members[..]) {
+            Some(&[row]) => Item::Process(self.snapshot.processes[row].key),
+            _ => item,
+        }
     }
 
     fn arrange_apps(&mut self, rows: &[ProcessRow]) {

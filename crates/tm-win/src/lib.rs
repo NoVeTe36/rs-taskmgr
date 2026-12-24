@@ -4,7 +4,15 @@
 //! process.
 
 #[cfg(windows)]
+mod control;
+#[cfg(windows)]
 mod details;
+#[cfg(windows)]
+mod elevate;
+#[cfg(windows)]
+mod explorer;
+#[cfg(windows)]
+mod icon;
 #[cfg(windows)]
 mod message;
 #[cfg(windows)]
@@ -22,7 +30,15 @@ mod source;
 mod system;
 
 #[cfg(windows)]
+pub use control::WindowsControl;
+#[cfg(windows)]
 pub use details::WindowsDetails;
+#[cfg(windows)]
+pub use elevate::{is_elevated, parent_id, reach_system_processes, run_elevated};
+#[cfg(windows)]
+pub use explorer::show_in_folder;
+#[cfg(windows)]
+pub use icon::WindowsIcons;
 #[cfg(windows)]
 pub use message::show_error;
 #[cfg(windows)]

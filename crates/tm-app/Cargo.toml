@@ -11,17 +11,20 @@ path = "src/main.rs"
 
 [features]
 # Adds --measure, --autoscroll and --stall-source. Never in the program that people use.
-measure = ["tm-ui/measure", "dep:tm-collector", "dep:tm-core"]
+measure = ["tm-ui/measure"]
 
 [target.'cfg(windows)'.dependencies]
 anyhow.workspace = true
-tm-collector = { path = "../tm-collector", optional = true }
-tm-core = { path = "../tm-core", optional = true }
+tm-collector = { path = "../tm-collector" }
+tm-core = { path = "../tm-core" }
 tm-ui = { path = "../tm-ui" }
 tm-win = { path = "../tm-win" }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+windows = { workspace = true, features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
 
 [build-dependencies]
 embed-resource = "3"

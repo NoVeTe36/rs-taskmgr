@@ -11,12 +11,20 @@ use gpui::{
     Subscription, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
     WindowOptions, WindowVisibility, actions, div, prelude::*, px, size,
 };
-use tm_collector::{Collector, OpenSource, Pace, ProcessDetails, SourceError};
+use tm_collector::{
+    Collector, OpenIcons, OpenSource, Pace, ProcessControl, ProcessDetails, SourceError,
+};
 
+use tm_core::History;
+
+use crate::actions::{Action, Elevation, Locate};
+use crate::confirm::Question;
 use crate::control::button;
 use crate::details::Answer;
+use crate::icons::{Found, Icons};
 use crate::input::{self, Changed, TextInput};
 use crate::list::{self, Grab};
+use crate::menu::{self, Menu};
 use crate::overview;
 use crate::table::{Layout, Table};
 use crate::text;
@@ -63,25 +71,34 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", PreviousControl, None),
         KeyBinding::new("ctrl-f", GoToFilter, None),
         KeyBinding::new("escape", Escape, Some("TextInput")),
+        KeyBinding::new("escape", Escape, Some("Question")),
+        KeyBinding::new("left", PreviousControl, Some("Question")),
+        KeyBinding::new("right", NextControl, Some("Question")),
         KeyBinding::new("enter", GoToList, Some("TextInput")),
         KeyBinding::new("down", GoToList, Some("TextInput")),
     ]);
     input::bind_keys(cx);
     list::bind_keys(cx);
+    menu::bind_keys(cx);
 }
 
 /// What the window needs from the platform.
 pub struct Services {
     pub open_source: OpenSource,
     pub details: Arc<dyn ProcessDetails>,
+    pub control: Arc<dyn ProcessControl>,
+    pub locate: Locate,
+    /// `None` in a program that has administrator rights already.
+    pub elevation: Option<Arc<dyn Elevation>>,
+    pub open_icons: OpenIcons,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum UiError {
     #[error("cannot open the window")]
     Window(#[source] Box<dyn Error + Send + Sync>),
-    #[error("cannot start the sampling thread")]
-    Collector(#[source] io::Error),
+    #[error("cannot start a thread")]
+    Thread(#[source] io::Error),
 }
 
 /// Shows the window, and returns once it is closed.
@@ -98,9 +115,17 @@ pub(crate) fn start(
     services: Services,
     opened: impl FnOnce(&Entity<TaskManager>, &mut Window, &mut App) + 'static,
 ) -> Result<(), UiError> {
-    let details = services.details;
-    let feed =
-        Feed::start(services.open_source, FIRST_RHYTHM.pace()).map_err(UiError::Collector)?;
+    let Services {
+        open_source,
+        details,
+        control,
+        locate,
+        elevation,
+        open_icons,
+    } = services;
+    let feed = Feed::start(open_source, FIRST_RHYTHM.pace()).map_err(UiError::Thread)?;
+
+    let icons = Icons::start(open_icons).map_err(UiError::Thread)?;
 
     let failure = Rc::new(RefCell::new(None));
     let failed = failure.clone();
@@ -110,7 +135,7 @@ pub(crate) fn start(
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(1000.0), px(680.0)),
+                size(px(1100.0), px(720.0)),
                 cx,
             ))),
             window_min_size: Some(size(px(720.0), px(420.0))),
@@ -121,7 +146,11 @@ pub(crate) fn start(
             ..WindowOptions::default()
         };
         let opening = cx.open_window(options, |window, cx| {
-            let view = cx.new(|cx| TaskManager::new(feed, details, window, cx));
+            let view = cx.new(|cx| {
+                let mut view = TaskManager::new(feed, icons, details, control, locate, window, cx);
+                view.elevation = elevation;
+                view
+            });
             opened(&view, window, cx);
             view
         });
@@ -161,6 +190,9 @@ impl Feed {
 pub(crate) struct TaskManager {
     collector: Collector,
     pub(crate) table: Table,
+    history: History,
+    /// When the snapshot in `table` was taken, by the clock of the source.
+    taken: Duration,
     /// The number of the snapshot in `table`. 0 before the first.
     shown: u64,
     shown_at: Option<Instant>,
@@ -176,12 +208,26 @@ pub(crate) struct TaskManager {
     pub(crate) details: Arc<dyn ProcessDetails>,
     /// About the selected line, if that is a process.
     pub(crate) answer: Option<Answer>,
+    pub(crate) control: Arc<dyn ProcessControl>,
+    pub(crate) locate: Locate,
+    pub(crate) elevation: Option<Arc<dyn Elevation>>,
+    /// Not finished when another action came, from old to new.
+    pub(crate) earlier: Vec<Action>,
+    pub(crate) last_action: u64,
+    pub(crate) restarting: Task<()>,
+    /// The last thing that the user did to a process.
+    pub(crate) action: Option<Action>,
+    pub(crate) question: Question,
+    pub(crate) menu: Option<Menu>,
+    pub(crate) menu_focus: FocusHandle,
     filter: Entity<TextInput>,
+    pub(crate) icons: Icons,
     pub(crate) scroll: UniformListScrollHandle,
     pub(crate) list_focus: FocusHandle,
     pub(crate) grab: Option<Grab>,
     /// Ends with the view.
     _listening: Task<()>,
+    _reading_icons: Task<()>,
     _filtering: Subscription,
     _appearance: Subscription,
     _visibility: Subscription,
@@ -190,7 +236,10 @@ pub(crate) struct TaskManager {
 impl TaskManager {
     fn new(
         feed: Feed,
+        (icons, found): (Icons, Receiver<Found>),
         details: Arc<dyn ProcessDetails>,
+        control: Arc<dyn ProcessControl>,
+        locate: Locate,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -206,13 +255,43 @@ impl TaskManager {
                 }
             }
         });
+        let reading_icons = cx.spawn(async move |this, cx| {
+            while let Ok(first) = found.recv().await {
+                let shown = this.update(cx, |this, cx| {
+                    // All that are here by now, for one frame.
+                    for icon in
+                        std::iter::once(first).chain(std::iter::from_fn(|| found.try_recv().ok()))
+                    {
+                        for gone in this.icons.keep(icon) {
+                            cx.drop_image(gone, None);
+                        }
+                    }
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+        });
         Self {
             collector,
             table: Table::new(),
+            history: History::default(),
+            taken: Duration::ZERO,
             shown: 0,
             shown_at: None,
             details,
             answer: None,
+            control,
+            locate,
+            elevation: None,
+            earlier: Vec::new(),
+            last_action: 0,
+            restarting: Task::ready(()),
+            action: None,
+            question: Question::new(cx),
+            menu: None,
+            menu_focus: cx.focus_handle(),
             problem: None,
             rhythm: FIRST_RHYTHM,
             visibility: WindowVisibility::Visible,
@@ -223,10 +302,12 @@ impl TaskManager {
                 cx.notify();
             }),
             filter,
+            icons,
             scroll: UniformListScrollHandle::new(),
             list_focus,
             grab: None,
             _listening: listening,
+            _reading_icons: reading_icons,
             _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
             _visibility: window.observe_window_visibility(move |visibility, _, cx| {
                 // Fails only when the view is gone.
@@ -245,6 +326,8 @@ impl TaskManager {
             self.shown = latest.seq;
             self.shown_at = Some(cx.background_executor().now());
             self.stale = None;
+            self.taken = latest.at;
+            self.history.push(latest.at, &latest.system);
             self.table.show(latest);
             self.watch_age(cx);
         }
@@ -369,6 +452,7 @@ impl Render for TaskManager {
         // Here, because everything that can change the selection ends in a new frame.
         self.read_details(cx);
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -400,11 +484,19 @@ impl Render for TaskManager {
                 Some(problem) if self.shown == 0 => view.child(message(text::problem(problem))),
                 None if self.shown == 0 => view.child(message(text::LOADING.into())),
                 _ => view
-                    .child(overview::render(self.table.system(), theme))
+                    .child(overview::render(
+                        self.table.system(),
+                        &self.history,
+                        self.taken,
+                        theme,
+                    ))
                     .child(self.render_toolbar(theme, cx))
                     .children(self.render_warning(theme))
                     .child(self.render_list(theme, cx))
-                    .child(self.render_details(theme)),
+                    .children(self.render_action(theme, cx))
+                    .child(self.render_details(theme))
+                    .children(self.render_menu(theme, cx))
+                    .children(self.render_question(theme, cx)),
             })
     }
 }

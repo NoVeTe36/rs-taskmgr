@@ -1,6 +1,6 @@
 # Kiểm tra giao diện bằng tay
 
-Phần máy không tự thử được, khoảng 10 phút. Ghi "đạt" hoặc điều bạn thấy khác.
+Phần máy không tự thử được, khoảng 15 phút. Ghi "đạt" hoặc điều bạn thấy khác.
 
 1. **Gõ tiếng Việt.** Mở `rs-taskmgr.exe`, bấm Ctrl+F, gõ "tiến trình" bằng Telex rồi bằng VNI, với bộ gõ
    bạn hay dùng. Chữ phải đúng dấu, không lặp, không mất chữ. Sửa một dấu ở giữa từ cũng phải đúng.
@@ -15,3 +15,16 @@ Phần máy không tự thử được, khoảng 10 phút. Ghi "đạt" hoặc �
    tính cả phần dùng chung, nên lớn hơn.
 6. **Dòng đang chọn.** Chọn một tiến trình, sắp xếp theo CPU, đợi vài lần cập nhật. Dòng chọn vẫn là tiến
    trình đó, kể cả khi nó đổi chỗ.
+7. **Dừng ứng dụng.** Chỉ thử với app không có dữ liệu quan trọng.
+   - Mở Notepad, gõ vài chữ, chọn nó trong danh sách rồi bấm Delete. Notepad được yêu cầu đóng, có thể hỏi
+     lưu (Notepad mới có thể tự giữ chữ và thoát luôn). Nếu nó hỏi, bấm Cancel: app phải báo nó chưa đóng và đưa nút Buộc dừng.
+   - Mở một trình duyệt bạn không dùng tới, chọn dòng của cả app, bấm Shift+Delete. Hộp hỏi phải nêu đúng
+     tên và số tiến trình. Đồng ý thì cả app biến mất.
+   - Chuột phải vào Calculator, thử Tạm dừng, Chạy tiếp, Mức ưu tiên và Mở vị trí file. Trong danh sách,
+     phím menu cũng mở được đúng menu đó.
+8. **Quyền quản trị.** Mở Notepad bằng "Run as administrator", thử dừng nó. App đưa nút xin quyền. Bấm No
+   ở hộp của Windows: app chỉ báo đã hủy, không có gì bị dừng. Thử lại và bấm Yes: đúng Notepad đó dừng.
+9. **Icon.** Icon phải giống Task Manager gốc, kể cả app từ Microsoft Store như Calculator. Cuộn nhanh:
+   chữ và cột không nhảy khi icon hiện ra.
+10. **Biểu đồ.** Bốn đường CPU, RAM, đĩa, mạng chạy từ phải sang trái. Bấm tạm dừng nửa phút rồi chạy
+    tiếp: đường phải đứt ở đoạn dừng.

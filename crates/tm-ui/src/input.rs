@@ -3,7 +3,7 @@
 //! Adapted from `examples/input.rs` of GPUI 0.3.0, Copyright Zed Industries, Inc.,
 //! licensed under Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0).
 //! Changes: no character palette, a `Changed` event, `clear`, an accessible role, the colors of
-//! the theme, no unwraps.
+//! the theme, no unwraps, long text scrolls instead of leaving the box, a limit when pasting.
 
 use std::ops::Range;
 
@@ -35,6 +35,10 @@ actions!(
         Copy,
     ]
 );
+
+const CURSOR_WIDTH: Pixels = px(2.);
+/// More than any file name. A longer text would only slow the window down.
+const PASTE_LIMIT: usize = 260;
 
 /// The text is different from what it was.
 pub struct Changed;
@@ -68,7 +72,10 @@ pub struct TextInput {
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
+    /// Where the text begins, which is left of the box when it has scrolled.
     last_bounds: Option<Bounds<Pixels>>,
+    /// How much of the text is hidden on the left, so that the cursor is in sight.
+    scrolled: Pixels,
     is_selecting: bool,
 }
 
@@ -83,6 +90,7 @@ impl TextInput {
             marked_range: None,
             last_layout: None,
             last_bounds: None,
+            scrolled: px(0.),
             is_selecting: false,
         }
     }
@@ -196,7 +204,9 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text.replace("\n", " "), window, cx);
+            let line = text.chars().take(PASTE_LIMIT);
+            let line: String = line.map(|c| if c.is_control() { ' ' } else { c }).collect();
+            self.replace_text_in_range(None, &line, window, cx);
         }
     }
 
@@ -452,6 +462,7 @@ impl EntityInputHandler for TextInput {
         if last_layout.text != self.content {
             return None;
         }
+        let bounds = bounds - point(self.scrolled, px(0.));
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
             point(
@@ -494,12 +505,23 @@ impl EntityInputHandler for TextInput {
     }
 }
 
+/// How far to scroll, coming from `scrolled`, so that the cursor is in the box.
+fn scroll_to(cursor: Pixels, text: Pixels, width: Pixels, scrolled: Pixels) -> Pixels {
+    let width = width - CURSOR_WIDTH;
+    // Not further than needed to see the end of the text.
+    let most = (text - width).max(px(0.));
+    scrolled
+        .clamp((cursor - width).max(px(0.)), cursor)
+        .min(most)
+}
+
 struct TextElement {
     input: Entity<TextInput>,
 }
 
 struct PrepaintState {
     line: Option<ShapedLine>,
+    scrolled: Pixels,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
 }
@@ -542,6 +564,7 @@ impl Element for TextElement {
         let content = input.content.clone();
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
+        let scrolled = input.scrolled;
         let style = window.text_style();
         let theme = Theme::of(window.appearance());
 
@@ -592,13 +615,15 @@ impl Element for TextElement {
             .shape_line(display_text, font_size, &runs, None);
 
         let cursor_pos = line.x_for_index(cursor);
+        let scrolled = scroll_to(cursor_pos, line.width(), bounds.size.width, scrolled);
+        let bounds = bounds - point(scrolled, px(0.));
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
                     Bounds::new(
                         point(bounds.left() + cursor_pos, bounds.top()),
-                        size(px(2.), bounds.bottom() - bounds.top()),
+                        size(CURSOR_WIDTH, bounds.bottom() - bounds.top()),
                     ),
                     theme.accent,
                 )),
@@ -623,6 +648,7 @@ impl Element for TextElement {
         };
         PrepaintState {
             line: Some(line),
+            scrolled,
             cursor,
             selection,
         }
@@ -644,6 +670,7 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
+        let bounds = bounds - point(prepaint.scrolled, px(0.));
         if let Some(selection) = prepaint.selection.take() {
             window.paint_quad(selection)
         }
@@ -670,6 +697,7 @@ impl Element for TextElement {
         self.input.update(cx, |input, _cx| {
             input.last_layout = Some(line);
             input.last_bounds = Some(bounds);
+            input.scrolled = prepaint.scrolled;
         });
     }
 }
@@ -714,6 +742,7 @@ impl Render for TextInput {
                     .w_full()
                     .p(px(4.))
                     .bg(theme.background)
+                    .overflow_hidden()
                     .child(TextElement { input: cx.entity() }),
             )
     }
@@ -729,6 +758,44 @@ impl Focusable for TextInput {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[test]
+    fn cursor_stays_in_the_box() {
+        for (cursor, before, after) in [
+            // The text fits.
+            (50., 0., 0.),
+            // Typed past the right end.
+            (300., 0., 202.),
+            // Moved, but still in sight.
+            (250., 202., 202.),
+            // Moved out on the left.
+            (10., 202., 10.),
+        ] {
+            let text = if cursor < 100. && before == 0. {
+                50.
+            } else {
+                300.
+            };
+            let scrolled = scroll_to(px(cursor), px(text), px(100.), px(before));
+            assert_eq!(scrolled, px(after), "cursor at {cursor}");
+        }
+        // Most of the text was deleted.
+        assert_eq!(scroll_to(px(20.), px(20.), px(100.), px(202.)), px(0.));
+    }
+
+    #[gpui::test]
+    fn pasting_has_a_limit(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, cx| TextInput::new("", cx));
+        window
+            .update(cx, |input, window, cx| {
+                let text = "a\r\n".repeat(100_000);
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                input.paste(&Paste, window, cx);
+                assert_eq!(input.content.chars().count(), PASTE_LIMIT);
+                assert!(!input.content.contains(char::is_control));
+            })
+            .unwrap();
+    }
 
     /// UniKey types the plain letters, then deletes and retypes them with the accent.
     #[gpui::test]

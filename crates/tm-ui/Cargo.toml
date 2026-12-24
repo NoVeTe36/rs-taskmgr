@@ -10,14 +10,15 @@ publish.workspace = true
 measure = []
 
 [dependencies]
-tm-collector = { path = "../tm-collector" }
 tm-core = { path = "../tm-core" }
 
 [target.'cfg(windows)'.dependencies]
 async-channel.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+image.workspace = true
 thiserror.workspace = true
+tm-collector = { path = "../tm-collector" }
 unicode-segmentation.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

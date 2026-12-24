@@ -20,7 +20,10 @@ jobs:
       - run: rustup show
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      # Compiled first, so that the limit is about tests that hang.
+      - run: cargo test --locked --no-run
+      - run: cargo test --locked --no-fail-fast
+        timeout-minutes: 5
       - run: cargo build --locked --release
       - run: |
           New-Item -ItemType Directory out
