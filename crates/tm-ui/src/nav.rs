@@ -1,0 +1,80 @@
+//! The column at the left, from page to page.
+
+use gpui::{Context, IntoElement, Pixels, Role, Window, div, prelude::*, px};
+
+use crate::app::{Page, TaskManager};
+use crate::control::{Glyph, button, glyph, mark};
+use crate::text;
+use crate::theme::Theme;
+
+const OPEN_WIDTH: Pixels = px(252.0);
+const CLOSED_WIDTH: Pixels = px(52.0);
+/// Narrower windows need the room for the page.
+const ROOM_FOR_NAMES: Pixels = px(960.0);
+
+impl TaskManager {
+    pub(crate) fn render_nav(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let has_room = window.viewport_size().width >= ROOM_FOR_NAMES;
+        let is_open = has_room && self.nav_open;
+        let pages = [Page::Processes, Page::Performance, Page::Startup].map(|page| {
+            let name = text::page(page);
+            let chosen = self.page == page;
+            let picture = match page {
+                Page::Processes => Glyph::ViewAll,
+                Page::Performance => Glyph::Diagnostic,
+                Page::Startup => Glyph::Power,
+            };
+            button(name, name, theme)
+                .debug_selector(|| format!("page-{page:?}"))
+                .aria_toggled(chosen.into())
+                .relative()
+                .flex()
+                .items_center()
+                .gap_4()
+                .h(px(40.0))
+                .pl(px(11.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .when(chosen, |button| {
+                    button.bg(theme.selected).child(mark(theme))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.go_to_page(page, window, cx);
+                }))
+                .child(glyph(picture, 16.0))
+                .when(is_open, |button| button.child(name))
+        });
+        let toggle = button("nav", text::NAV, theme)
+            .debug_selector(|| "nav".into())
+            .aria_expanded(is_open)
+            .flex()
+            .items_center()
+            .w(px(40.0))
+            .h(px(40.0))
+            .pl(px(11.0))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.nav_open = !this.nav_open;
+                cx.notify();
+            }))
+            .child(glyph(Glyph::Menu, 16.0));
+        div()
+            .id("pages")
+            .debug_selector(|| "pages".into())
+            .role(Role::Navigation)
+            .aria_label(text::PAGES)
+            .flex_none()
+            .w(if is_open { OPEN_WIDTH } else { CLOSED_WIDTH })
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px(px(6.0))
+            .py_1()
+            .when(has_room, |nav| nav.child(toggle))
+            .children(pages)
+    }
+}

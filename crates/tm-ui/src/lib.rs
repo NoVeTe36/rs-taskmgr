@@ -16,18 +16,24 @@ mod control;
 mod details;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod format;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod heat;
 #[cfg(windows)]
 mod icons;
 #[cfg(windows)]
 mod input;
 #[cfg(windows)]
 mod list;
+#[cfg(windows)]
+mod machine;
 #[cfg(all(windows, feature = "measure"))]
 mod measure;
 #[cfg(windows)]
 mod menu;
 #[cfg(windows)]
-mod overview;
+mod nav;
+#[cfg(windows)]
+mod performance;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod scrollbar;
 #[cfg(windows)]

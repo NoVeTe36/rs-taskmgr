@@ -40,11 +40,45 @@ pub fn layout(layout: Layout) -> &'static str {
 pub const CPU: &str = "CPU";
 pub const MEMORY: &str = "RAM";
 pub const DISK: &str = "Đĩa";
-pub const READ: &str = "đọc";
-pub const WRITTEN: &str = "ghi";
-/// Before the largest value of a chart.
-pub const PEAK: &str = "đỉnh";
+pub const READ: &str = "Đọc";
+pub const WRITTEN: &str = "Ghi";
+/// The largest value of a chart.
+pub const PEAK: &str = "Đỉnh 60 giây";
+pub const USAGE: &str = "Sử dụng";
+pub const IN_USE: &str = "Đang dùng";
+pub const FREE: &str = "Còn trống";
+pub const SHARE: &str = "Tỷ lệ";
+pub const COMMITTED: &str = "Đã cấp phát";
+pub const BUSY: &str = "Bận";
+pub const RECEIVED: &str = "Nhận";
+pub const SENT: &str = "Gửi";
+pub const DEDICATED: &str = "Bộ nhớ riêng";
+pub const SHARED: &str = "Bộ nhớ dùng chung";
+pub const TEMPERATURE: &str = "Nhiệt độ";
+pub const WHOLE_MACHINE: &str = "Cả máy";
+pub const EACH_PROCESSOR: &str = "Từng luồng xử lý";
+pub const USAGE_AXIS: &str = "% sử dụng";
+pub const MEMORY_AXIS: &str = "% bộ nhớ đang dùng";
+pub const DISK_AXIS: &str = "% thời gian bận";
+pub const NETWORK_AXIS: &str = "Nhận và gửi";
+/// The left and the right edge of a chart.
+pub const MINUTE_AGO: &str = "60 giây trước";
+pub const NOW: &str = "bây giờ";
 pub const NETWORK: &str = "Mạng";
+
+#[must_use]
+pub fn gpu(position: usize) -> String {
+    format!("GPU {position}")
+}
+
+#[must_use]
+pub fn processors(count: usize) -> String {
+    format!("{count} luồng xử lý")
+}
+
+pub const RHYTHM: &str = "Cập nhật mỗi";
+pub const IS_PAUSED: &str = "Đang tạm dừng cập nhật, số liệu đứng yên.";
+pub const GO_ON: &str = "Cập nhật tiếp";
 pub const EVERY_SECOND: &str = "1 giây";
 pub const EVERY_TWO_SECONDS: &str = "2 giây";
 pub const PAUSED: &str = "Tạm dừng";
@@ -220,10 +254,15 @@ fn not_elevated(error: &ElevateError) -> String {
 pub fn page(page: Page) -> &'static str {
     match page {
         Page::Processes => PROCESSES,
+        Page::Performance => PERFORMANCE,
         Page::Startup => STARTUP,
     }
 }
 
+pub const PAGES: &str = "Trang";
+/// The button that opens and closes the column with the pages.
+pub const NAV: &str = "Tên các trang";
+pub const PERFORMANCE: &str = "Hiệu năng";
 pub const STARTUP: &str = "Khởi động cùng Windows";
 pub const STARTUP_FILTER: &str = "Lọc theo tên (Ctrl+F)";
 pub const STARTUP_READING: &str = "Đang đọc danh sách…";
@@ -233,6 +272,7 @@ pub const NO_STARTUP_MATCH: &str = "Không có app nào khớp";
 pub const STARTUP_NOTE: &str = "Chưa gồm app từ Microsoft Store và tác vụ của Task Scheduler. Bật, tắt có hiệu lực từ lần đăng nhập sau; app đang chạy không bị đóng.";
 pub const STARTUP_SETTINGS: &str = "Mở trong Cài đặt Windows";
 pub const SETTINGS_NOT_OPENED: &str = "Không mở được Cài đặt Windows";
+pub const NO_ENTRY_SELECTED: &str = "Chọn một mục để bật, tắt hoặc mở vị trí file.";
 pub const NAME: &str = "Tên";
 pub const STATE: &str = "Trạng thái";
 pub const SOURCE: &str = "Nguồn";

@@ -533,3 +533,73 @@ fn link_gets_no_icon(cx: &mut TestAppContext) {
     }
     assert_eq!(*test.icons_asked.lock().unwrap(), [r"C:\z.exe"]);
 }
+
+#[gpui::test]
+fn switch_in_the_line_changes_its_entry(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.open_startup(entries());
+    assert!(test.cx.debug_bounds("startup-switch-2").is_none());
+    test.click("startup-switch-1");
+    test.wait_for_change(2);
+    let expected = [("app", "beta".into(), Switch::Off)];
+    assert_eq!(test.startup.calls(), expected);
+    assert_eq!(test.page(StartupPage::texts)[1][1], "Tắt");
+    assert_eq!(test.page(StartupPage::selected_line), Some(1));
+}
+
+#[gpui::test]
+fn double_click_on_a_switch_changes_it_once(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.open_startup(entries());
+    let position = test.center("startup-switch-1");
+    for (click_count, reads) in [(1, 2), (2, 2)] {
+        let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+        test.cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            modifiers,
+            button,
+            click_count,
+            first_mouse: false,
+        });
+        test.cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            modifiers,
+            button,
+            click_count,
+        });
+        test.wait_for_change(reads);
+    }
+    assert_eq!(test.startup.calls().len(), 1);
+}
+
+#[gpui::test]
+fn list_that_moves_under_a_press_is_not_switched(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.open_startup(entries());
+    let position = test.center("startup-switch-1");
+    let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+    test.cx.simulate_mouse_down(position, button, modifiers);
+    let page = test.view.read_with(test.cx, |view, _| view.startup.clone());
+    page.update(test.cx, |page, cx| {
+        let first = page.rows.remove(0);
+        page.rows.push(first);
+        cx.notify();
+    });
+    test.cx.simulate_mouse_up(position, button, modifiers);
+    test.cx.run_until_parked();
+    assert_eq!(test.startup.calls(), []);
+}
+
+#[gpui::test]
+fn selecting_an_entry_does_not_move_the_list(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.open_startup(entries());
+    for width in [720.0, 900.0, 1200.0] {
+        test.cx.simulate_resize(size(px(width), px(720.0)));
+        let before = test.cx.debug_bounds("startup-row-0");
+        for row in ["startup-row-2", "startup-row-1", "startup-row-0"] {
+            test.click(row);
+            assert_eq!(test.cx.debug_bounds("startup-row-0"), before, "{width}");
+        }
+    }
+}

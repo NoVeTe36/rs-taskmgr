@@ -1,13 +1,13 @@
 //! The question before an action that can cost the user something.
 
 use gpui::{
-    AnyElement, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Role, Window, div,
-    prelude::*, px, rgba,
+    AnyElement, Context, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Role,
+    Stateful, Window, div, prelude::*, px, rgba,
 };
 
 use crate::actions::State;
 use crate::app::{Escape, GoToFilter, NextControl, PreviousControl, TaskManager};
-use crate::control::button;
+use crate::control::{button, main_button};
 use crate::text;
 use crate::theme::Theme;
 
@@ -49,15 +49,13 @@ impl TaskManager {
         }
         let (question, cost) = text::question(action.verb, &action.name, action.keys.len());
         let verb = text::verb(action.verb);
-        let answer = |id: &'static str, name: &'static str, focus: &FocusHandle| {
-            button(id, name, theme)
-                .debug_selector(|| id.into())
-                .track_focus(focus)
-                .px_4()
-                .py_1()
-                .border_color(theme.border)
-                .child(name)
+        let answer = |button: Stateful<Div>, name: &'static str, focus: &FocusHandle| {
+            button.track_focus(focus).px_4().py_1().child(name)
         };
+        let yes = main_button("yes", verb, theme).debug_selector(|| "yes".into());
+        let no = button("no", text::CANCEL, theme)
+            .debug_selector(|| "no".into())
+            .border_color(theme.border);
         let panel = div()
             .id("question")
             .debug_selector(|| "question".into())
@@ -82,12 +80,11 @@ impl TaskManager {
                     .justify_end()
                     .gap_2()
                     .child(
-                        answer("yes", verb, &self.question.yes)
-                            .bg(theme.selected)
+                        answer(yes, verb, &self.question.yes)
                             .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
                     )
                     .child(
-                        answer("no", text::CANCEL, &self.question.no)
+                        answer(no, text::CANCEL, &self.question.no)
                             .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
                     ),
             );

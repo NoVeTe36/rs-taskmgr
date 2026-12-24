@@ -55,6 +55,7 @@ fn run() -> anyhow::Result<()> {
             open_startup_settings: Arc::new(tm_win::open_startup_settings),
             elevation: (!is_elevated).then(|| Arc::new(elevated::Relaunch) as _),
         },
+        has_mica: tm_win::has_mica(),
     };
     #[cfg(feature = "measure")]
     if let Some(options) = measure::Options::from_args()? {

@@ -16,6 +16,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::control::{Glyph, glyph};
 use crate::theme::Theme;
 
 actions!(
@@ -709,7 +710,12 @@ impl Render for TextInput {
             .id("filter")
             .debug_selector(|| "filter".into())
             .border_1()
+            .rounded(px(4.0))
+            .bg(theme.control)
             .border_color(theme.border)
+            .items_center()
+            .pl_2()
+            .text_color(theme.text)
             .focus(move |style| style.border_color(theme.accent))
             .flex()
             .key_context("TextInput")
@@ -736,12 +742,13 @@ impl Render for TextInput {
             .aria_value(self.content.clone())
             .line_height(px(22.))
             .text_size(px(14.))
+            .child(glyph(Glyph::Search, 13.0).text_color(theme.muted))
             .child(
                 div()
                     .h(px(22. + 4. * 2.))
-                    .w_full()
+                    .flex_1()
+                    .min_w_0()
                     .p(px(4.))
-                    .bg(theme.background)
                     .overflow_hidden()
                     .child(TextElement { input: cx.entity() }),
             )
