@@ -1,5 +1,6 @@
 use gpui::{Div, ElementId, FontWeight, Role, SharedString, Stateful, div, prelude::*, px};
 
+use crate::text;
 use crate::theme::Theme;
 
 /// Pictures from the font that Windows 11 uses for its own buttons.
@@ -13,6 +14,7 @@ pub enum Glyph {
     ChevronRight = 0xe76c,
     Power = 0xe7e8,
     FolderOpen = 0xe838,
+    Admin = 0xe7ef,
     ViewAll = 0xe8a9,
     Diagnostic = 0xe9d9,
 }
@@ -87,6 +89,54 @@ pub fn command(
         .whitespace_nowrap()
         .child(glyph(picture, 14.0))
         .child(name)
+}
+
+/// A line below a list, about what the user did last.
+pub fn message_strip(
+    id: &'static str,
+    message: String,
+    is_problem: bool,
+    theme: Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(|| id.into())
+        .role(Role::Status)
+        .aria_label(message.clone())
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .pl_5()
+        .pr_3()
+        .py_1()
+        .bg(if is_problem {
+            theme.warning
+        } else {
+            theme.panel
+        })
+        .border_t_1()
+        .border_color(theme.border)
+        .child(div().flex_1().min_w_0().child(message))
+}
+
+/// Takes a [`message_strip`] away.
+pub fn dismiss_button(id: &'static str, theme: Theme) -> Stateful<Div> {
+    button(id, text::DISMISS, theme)
+        .debug_selector(|| id.into())
+        .flex_none()
+        .px_2()
+        .child("✕")
+}
+
+/// In a [`message_strip`] about something that needs administrator rights.
+pub fn elevate_button(id: &'static str, theme: Theme) -> Stateful<Div> {
+    button(id, text::RESTART_ELEVATED, theme)
+        .debug_selector(|| id.into())
+        .flex_none()
+        .px_3()
+        .border_color(theme.border)
+        .child(format!("🛡 {}", text::RESTART_ELEVATED))
 }
 
 /// One of the buttons in a [`choice`].

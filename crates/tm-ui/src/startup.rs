@@ -10,20 +10,21 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AccessibleAction, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Role, ScrollStrategy,
-    Subscription, Task, UniformListScrollHandle, Window, actions, anchored, deferred, div, img,
-    point, prelude::*, px, uniform_list,
+    AccessibleAction, AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Role,
+    ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window, actions, anchored,
+    deferred, div, img, point, prelude::*, px, uniform_list,
 };
 use tm_collector::{
-    ControlError, ElevateError, StartupEntry, StartupError, StartupFile, StartupKey, StartupList,
-    StartupStore,
+    ControlError, StartupEntry, StartupError, StartupFile, StartupKey, StartupList, StartupStore,
 };
 use tm_core::{Folded, StartupSource, Switch};
 
-use crate::actions::{Elevation, Locate, away};
+use crate::actions::{Locate, away};
 use crate::app::{Escape, GoToFilter, NextControl, PreviousControl};
-use crate::control::{Glyph, button, command, mark, title_row};
+use crate::control::{
+    Glyph, button, command, dismiss_button, elevate_button, mark, message_strip, title_row,
+};
 use crate::format::shown_text;
 use crate::icons::Icons;
 use crate::input::{Changed, TextInput};
@@ -52,7 +53,8 @@ const HEADER_HEIGHT: Pixels = px(34.0);
 pub struct StartupServices {
     pub store: Arc<dyn StartupStore>,
     pub locate: Locate,
-    pub elevation: Option<Arc<dyn Elevation>>,
+    /// Whether administrator rights are missing and could be had.
+    pub can_elevate: bool,
     pub open_settings: OpenSettings,
 }
 
@@ -130,13 +132,19 @@ fn shown_name(key: &StartupKey) -> String {
 pub(crate) struct Message {
     text: String,
     is_problem: bool,
+    /// Whether administrator rights would help.
+    needs_rights: bool,
 }
+
+/// The user wants this program to have administrator rights.
+pub(crate) struct NeedsRights;
+
+impl EventEmitter<NeedsRights> for StartupPage {}
 
 /// Why nothing was switched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Startup(StartupError),
-    Elevate(ElevateError),
     /// The thread for it did not start, or stopped halfway.
     Broken,
 }
@@ -146,6 +154,15 @@ pub(crate) enum Command {
     /// Makes it so, whatever it is by then.
     Switch(Switch),
     Locate,
+}
+
+impl Command {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Locate => text::LOCATE,
+            Self::Switch(switch) => text::switch(Some(switch)),
+        }
+    }
 }
 
 struct Menu {
@@ -294,7 +311,11 @@ impl StartupPage {
     }
 
     fn say(&mut self, text: String, is_problem: bool) {
-        self.message = Some(Message { text, is_problem });
+        self.message = Some(Message {
+            text,
+            is_problem,
+            needs_rights: false,
+        });
     }
 
     fn row(&self, line: usize) -> Option<&Row> {
@@ -338,18 +359,10 @@ impl StartupPage {
         let (key, name) = (row.entry.key.clone(), row.name.clone());
         cx.notify();
         self.reading = Task::ready(());
-        let elevation = self.services.elevation.clone();
-        let elevation = elevation.filter(|_| key.source.is_for_everyone());
-        self.say(text::switching(&name, switch, elevation.is_some()), false);
+        self.say(text::switching(&name, switch), false);
         let store = self.services.store.clone();
         let switching = store.clone();
-        let work = away(move || match elevation {
-            Some(elevation) => match elevation.switch_startup(&key, switch) {
-                Ok(result) => result.map_err(Refusal::Startup),
-                Err(error) => Err(Refusal::Elevate(error)),
-            },
-            None => switching.set(&key, switch).map_err(Refusal::Startup),
-        });
+        let work = away(move || switching.set(&key, switch).map_err(Refusal::Startup));
         self.changing = Some(cx.spawn(async move |this, cx| {
             let result = work.recv().await.unwrap_or(Err(Refusal::Broken));
             // Also after a failure: the list may be out of date.
@@ -359,8 +372,13 @@ impl StartupPage {
                 match result {
                     Ok(()) => this.say(text::switched(&name, switch), false),
                     Err(refusal) => {
-                        let is_problem = refusal != Refusal::Elevate(ElevateError::Cancelled);
-                        this.say(text::not_switched(&name, &refusal), is_problem);
+                        let needs_rights =
+                            refusal == Refusal::Startup(StartupError::NeedsAdministrator);
+                        this.message = Some(Message {
+                            text: text::not_switched(&name, &refusal),
+                            is_problem: true,
+                            needs_rights,
+                        });
                     }
                 }
                 this.show(list, cx);
@@ -447,22 +465,6 @@ impl StartupPage {
         commands.into_iter().flatten().collect()
     }
 
-    pub(crate) fn name_of(&self, command: Command) -> String {
-        match command {
-            Command::Locate => text::LOCATE.into(),
-            Command::Switch(switch) => {
-                let row = self.selected_row();
-                let is_shared = row.is_some_and(|row| row.entry.key.source.is_for_everyone());
-                let shield = if is_shared && self.services.elevation.is_some() {
-                    "🛡 "
-                } else {
-                    ""
-                };
-                format!("{shield}{}", text::switch(Some(switch)))
-            }
-        }
-    }
-
     fn perform(&mut self, command: Command, cx: &mut Context<Self>) {
         match command {
             Command::Switch(switch) => self.switch(switch, cx),
@@ -521,12 +523,12 @@ impl StartupPage {
     /// What can be done with the selected entry. Always as high, so that the list does not move.
     fn render_selection(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let buttons = self.commands().into_iter().map(|command| {
-            let name = self.name_of(command);
+            let name = command.name();
             let (id, focus) = match command {
                 Command::Switch(_) => ("startup-toggle", &self.toggle_focus),
                 Command::Locate => ("startup-locate", &self.locate_focus),
             };
-            button(id, name.clone(), theme)
+            button(id, name, theme)
                 .debug_selector(|| id.into())
                 .track_focus(focus)
                 .px_3()
@@ -791,44 +793,28 @@ impl StartupPage {
 
     /// What became of the last action, and which sources are missing in the list.
     fn render_messages(&self, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let strip = |id: &'static str, text: String, is_problem: bool| {
-            div()
-                .id(id)
-                .debug_selector(|| id.into())
-                .role(Role::Status)
-                .aria_label(text.clone())
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_2()
-                .pl_5()
-                .pr_3()
-                .py_1()
-                .bg(if is_problem {
-                    theme.warning
-                } else {
-                    theme.panel
-                })
-                .border_t_1()
-                .border_color(theme.border)
-                .child(div().flex_1().min_w_0().child(text))
-        };
-        let unread = (!self.unread.is_empty())
-            .then(|| strip("startup-unread", text::unread(&self.unread), true).into_any_element());
+        let unread = (!self.unread.is_empty()).then(|| {
+            let text = text::unread(&self.unread);
+            message_strip("startup-unread", text, true, theme).into_any_element()
+        });
         let message = self.message.as_ref().map(|message| {
-            strip("startup-message", message.text.clone(), message.is_problem)
-                .when(message.is_problem, |strip| {
+            let is_problem = message.is_problem;
+            message_strip("startup-message", message.text.clone(), is_problem, theme)
+                .when(message.needs_rights && self.services.can_elevate, |strip| {
                     strip.child(
-                        button("startup-dismiss", text::DISMISS, theme)
-                            .debug_selector(|| "startup-dismiss".into())
-                            .flex_none()
-                            .px_2()
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        elevate_button("startup-elevate", theme)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(NeedsRights))),
+                    )
+                })
+                .when(is_problem, |strip| {
+                    strip.child(
+                        dismiss_button("startup-dismiss", theme).on_click(cx.listener(
+                            |this, _, window, cx| {
                                 this.message = None;
                                 window.focus(&this.list_focus, cx);
                                 cx.notify();
-                            }))
-                            .child("✕"),
+                            },
+                        )),
                     )
                 })
                 .into_any_element()
@@ -843,13 +829,13 @@ impl StartupPage {
             .iter()
             .enumerate()
             .map(|(position, &command)| {
-                let name = self.name_of(command);
+                let name = command.name();
                 let is_current = menu.current == Some(position);
                 div()
                     .id(("startup-entry", position))
                     .debug_selector(|| format!("startup-entry-{position}"))
                     .role(Role::MenuItem)
-                    .aria_label(name.clone())
+                    .aria_label(name)
                     .when(is_current, |entry| {
                         entry.bg(theme.selected).aria_active_descendant()
                     })

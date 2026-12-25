@@ -3,21 +3,23 @@
 A native task manager for Windows 11, written in Rust.
 
 - It opens no network connection of its own and has no telemetry or automatic update.
-- It runs with the rights of the signed-in user.
+- It runs with the rights of the signed-in user, and as administrator only when asked to.
 - Third-party crates are locked in `Cargo.lock` and checked by `cargo deny check` (`deny.toml`).
 
 The window shows every process with its icon, as apps, as a tree or as a flat list, with a filter,
 sorting, colours for what uses most, and the path and command line of the selected process. It can close, end, suspend, resume and prioritise a process, and end a whole app or
-tree after a question. When Windows refuses, it offers to do that one action as administrator. The
-window itself has no such rights, unless you choose in the menu to open it again with them.
+tree after a question. It opens with the rights of the user and asks for no more. When Windows refuses
+an action, or at the bottom of the left column at any time, it offers to open again as administrator: Windows
+asks once, the new window comes up on the same page and takes the place of the old one, and from then on nothing
+asks again until it is closed. The refused action is not repeated by itself.
 
 A second page shows the machine: processors, memory, each disk, the network and each graphics adapter,
 with their last minute. How often the numbers are read is chosen there.
 
 A third page shows the apps that start with Windows: those in the registry (`Run`) and in the Startup
 folders, of this user and of everyone. It turns them on and off the way Windows does, by the value below
-`StartupApproved`, and never changes or deletes the entry, the file or the shortcut. For an entry of
-everyone, Windows asks for an administrator each time. Apps from Microsoft Store and scheduled tasks are
+`StartupApproved`, and never changes or deletes the entry, the file or the shortcut. An entry of everyone
+needs the window with administrator rights. Apps from Microsoft Store and scheduled tasks are
 not in the list.
 
 ```

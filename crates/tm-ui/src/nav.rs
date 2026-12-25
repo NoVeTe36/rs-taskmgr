@@ -1,6 +1,8 @@
 //! The column at the left, from page to page.
 
-use gpui::{Context, IntoElement, Pixels, Role, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, IntoElement, Pixels, Role, Stateful, Window, div, prelude::*, px,
+};
 
 use crate::app::{Page, TaskManager};
 use crate::control::{Glyph, button, glyph, mark};
@@ -93,5 +95,38 @@ impl TaskManager {
             .py_1()
             .when(has_room(window), |nav| nav.child(toggle))
             .children(pages)
+            .child(div().flex_1())
+            .child(self.render_rights(is_open, theme, cx))
+    }
+
+    /// At the bottom: the way to administrator rights, or that they are there.
+    fn render_rights(&self, is_open: bool, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let look = |line: Stateful<Div>, name: &'static str| {
+            line.flex()
+                .flex_none()
+                .items_center()
+                .gap_4()
+                .h(px(40.0))
+                .pl(px(11.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(glyph(Glyph::Admin, 16.0))
+                .when(is_open, |line| line.child(name))
+        };
+        if self.elevate.is_none() {
+            let line = div()
+                .id("is-elevated")
+                .debug_selector(|| "is-elevated".into())
+                .role(Role::Status)
+                .aria_label(text::IS_ELEVATED)
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .text_color(theme.muted);
+            return look(line, text::IS_ELEVATED).into_any_element();
+        }
+        let restart = button("restart-elevated", text::RESTART_ELEVATED, theme)
+            .debug_selector(|| "restart-elevated".into())
+            .on_click(cx.listener(|this, _, _, cx| this.restart_elevated(cx)));
+        look(restart, text::RIGHTS).into_any_element()
     }
 }

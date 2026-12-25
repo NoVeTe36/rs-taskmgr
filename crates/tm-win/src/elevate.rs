@@ -2,53 +2,19 @@ use std::ffi::OsStr;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use tm_collector::ElevateError;
-use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows::Win32::Foundation::{ERROR_CANCELLED, GetLastError, HANDLE, LUID};
 use windows::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME,
     SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
-use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken, PROCESS_BASIC_INFORMATION,
-    WaitForSingleObject,
-};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::{
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
-    ShellExecuteExW,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{Error, HSTRING, PCWSTR, w};
 
 use crate::explorer::Com;
-
-/// An elevated run of this program.
-#[derive(Debug)]
-pub struct Elevated(Option<OwnedHandle>);
-
-impl Elevated {
-    /// Waits for its end, and returns its exit code.
-    ///
-    /// # Errors
-    ///
-    /// If Windows does not tell.
-    pub fn wait(self) -> Result<u32, ElevateError> {
-        let Some(process) = self.0 else {
-            return Err(ElevateError::Windows {
-                call: "ShellExecuteExW",
-                code: 0,
-            });
-        };
-        let handle = HANDLE(process.as_raw_handle());
-        let mut code = 0;
-        // SAFETY: `process` keeps the handle open until the end, and `code` is live.
-        unsafe {
-            WaitForSingleObject(handle, INFINITE);
-            GetExitCodeProcess(handle, &mut code)
-        }
-        .map_err(|error| failed("GetExitCodeProcess", &error))?;
-        Ok(code)
-    }
-}
 
 /// Starts this program again as an administrator, once the user has said yes to Windows.
 ///
@@ -58,7 +24,7 @@ impl Elevated {
 /// # Errors
 ///
 /// [`ElevateError::Cancelled`] if the user said no.
-pub fn run_elevated(arguments: &[String]) -> Result<Elevated, ElevateError> {
+pub fn run_elevated(arguments: &[&str]) -> Result<(), ElevateError> {
     let program = std::env::current_exe().map_err(|error| ElevateError::Windows {
         call: "GetModuleFileNameW",
         code: error.raw_os_error().unwrap_or_default(),
@@ -72,7 +38,7 @@ pub fn run_elevated(arguments: &[String]) -> Result<Elevated, ElevateError> {
     );
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpVerb: w!("runas"),
         lpFile: PCWSTR(program.as_ptr()),
         lpParameters: PCWSTR(arguments.as_ptr()),
@@ -81,11 +47,7 @@ pub fn run_elevated(arguments: &[String]) -> Result<Elevated, ElevateError> {
         ..SHELLEXECUTEINFOW::default()
     };
     // SAFETY: the size is right, and the texts end with a zero and live until after the call.
-    unsafe { ShellExecuteExW(&mut info) }.map_err(|error| failed("ShellExecuteExW", &error))?;
-    let handle = info.hProcess;
-    // SAFETY: the mask asks for this handle, which is ours to close. It is null if there is none.
-    let process = (!handle.is_invalid()).then(|| unsafe { OwnedHandle::from_raw_handle(handle.0) });
-    Ok(Elevated(process))
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|error| failed("ShellExecuteExW", &error))
 }
 
 fn failed(call: &'static str, error: &Error) -> ElevateError {
@@ -141,26 +103,6 @@ pub fn is_elevated() -> bool {
     crate::process::is_elevated().unwrap_or(false)
 }
 
-/// The process that started this one. It may have ended since.
-#[must_use]
-pub fn parent_id() -> Option<u32> {
-    let mut information = PROCESS_BASIC_INFORMATION::default();
-    let mut length = 0;
-    // SAFETY: the pseudo handle is always valid, `information` is writable for the size given and
-    // `length` is live.
-    let status = unsafe {
-        NtQueryInformationProcess(
-            GetCurrentProcess(),
-            ProcessBasicInformation,
-            (&raw mut information).cast(),
-            size_of::<PROCESS_BASIC_INFORMATION>() as u32,
-            &mut length,
-        )
-    };
-    let parent = u32::try_from(information.InheritedFromUniqueProcessId).ok();
-    parent.filter(|_| status.is_ok())
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]
@@ -206,11 +148,5 @@ mod tests {
             failed("ShellExecuteExW", &other),
             ElevateError::Windows { .. }
         ));
-    }
-
-    #[test]
-    fn parent_is_somebody_else() {
-        let parent = parent_id();
-        assert!(parent.is_some_and(|id| id != 0 && id != std::process::id()));
     }
 }

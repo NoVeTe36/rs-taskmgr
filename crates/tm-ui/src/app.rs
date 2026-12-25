@@ -19,7 +19,7 @@ use tm_collector::{
 
 use tm_core::{History, Series};
 
-use crate::actions::{Action, Elevation, Locate, Verb};
+use crate::actions::{Action, Elevate, Locate, Restart, Verb};
 use crate::confirm::Question;
 use crate::control::{Glyph, button, choice, command, option, title_row};
 use crate::details::Answer;
@@ -28,7 +28,7 @@ use crate::input::{self, Changed, TextInput};
 use crate::list::{self, Grab};
 use crate::menu::{self, Menu};
 use crate::nav;
-use crate::startup::{self, OpenSettings, Refresh, StartupPage, StartupServices};
+use crate::startup::{self, NeedsRights, OpenSettings, Refresh, StartupPage, StartupServices};
 use crate::table::{Layout, Table};
 use crate::text;
 use crate::theme::Theme;
@@ -60,7 +60,7 @@ impl Rhythm {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Page {
+pub enum Page {
     Processes,
     Performance,
     Startup,
@@ -95,6 +95,7 @@ fn bind_keys(cx: &mut App) {
 
 /// What the window needs from the platform.
 pub struct Services {
+    pub first_page: Page,
     pub open_source: OpenSource,
     pub open_icons: OpenIcons,
     pub platform: Platform,
@@ -111,7 +112,7 @@ pub struct Platform {
     pub startup: Arc<dyn StartupStore>,
     pub open_startup_settings: OpenSettings,
     /// `None` in a program that has administrator rights already.
-    pub elevation: Option<Arc<dyn Elevation>>,
+    pub elevate: Option<Elevate>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -137,6 +138,7 @@ pub(crate) fn start(
     opened: impl FnOnce(&Entity<TaskManager>, &mut Window, &mut App) + 'static,
 ) -> Result<(), UiError> {
     let Services {
+        first_page,
         open_source,
         open_icons,
         platform,
@@ -179,6 +181,9 @@ pub(crate) fn start(
             let view = cx.new(|cx| {
                 let mut view = TaskManager::new(feed, icons, platform, window, cx);
                 view.has_mica = has_mica;
+                if first_page != view.page {
+                    view.go_to_page(first_page, window, cx);
+                }
                 view
             });
             #[cfg(feature = "measure")]
@@ -256,10 +261,12 @@ pub(crate) struct TaskManager {
     pub(crate) answer: Option<Answer>,
     pub(crate) control: Arc<dyn ProcessControl>,
     pub(crate) locate: Locate,
-    pub(crate) elevation: Option<Arc<dyn Elevation>>,
+    pub(crate) elevate: Option<Elevate>,
     /// Not finished when another action came, from old to new.
     pub(crate) earlier: Vec<Action>,
     pub(crate) last_action: u64,
+    /// How it stands with [`elevate`](Self::elevate), if the user has asked for it.
+    pub(crate) restart: Option<Restart>,
     pub(crate) restarting: Task<()>,
     /// The last thing that the user did to a process.
     pub(crate) action: Option<Action>,
@@ -276,6 +283,7 @@ pub(crate) struct TaskManager {
     _listening: Task<()>,
     _reading_icons: Task<()>,
     _filtering: Subscription,
+    _elevating: Subscription,
     _appearance: Subscription,
     _visibility: Subscription,
 }
@@ -295,16 +303,19 @@ impl TaskManager {
             locate,
             startup,
             open_startup_settings,
-            elevation,
+            elevate,
         } = platform;
         let icons = Rc::new(RefCell::new(icons));
         let services = StartupServices {
             store: startup,
             locate: locate.clone(),
-            elevation: elevation.clone(),
+            can_elevate: elevate.is_some(),
             open_settings: open_startup_settings,
         };
         let startup = cx.new(|cx| StartupPage::new(services, icons.clone(), cx));
+        let elevating = cx.subscribe(&startup, |this, _, _: &NeedsRights, cx| {
+            this.restart_elevated(cx);
+        });
         let list_focus = cx.focus_handle().tab_index(0).tab_stop(true);
         window.focus(&list_focus, cx);
         let filter = cx.new(|cx| TextInput::new(text::FILTER, cx));
@@ -356,9 +367,10 @@ impl TaskManager {
             answer: None,
             control,
             locate,
-            elevation,
+            elevate,
             earlier: Vec::new(),
             last_action: 0,
+            restart: None,
             restarting: Task::ready(()),
             action: None,
             question: Question::new(cx),
@@ -381,6 +393,7 @@ impl TaskManager {
             grab: None,
             _listening: listening,
             _reading_icons: reading_icons,
+            _elevating: elevating,
             _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
             _visibility: window.observe_window_visibility(move |visibility, _, cx| {
                 // Fails only when the view is gone.
@@ -425,6 +438,17 @@ impl TaskManager {
                 .update(cx, |startup, cx| startup.open(window, cx)),
         }
         cx.notify();
+    }
+
+    /// Gives the keys to the page.
+    pub(crate) fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Processes => window.focus(&self.list_focus, cx),
+            Page::Performance => window.focus(&self.cards_focus, cx),
+            Page::Startup => self
+                .startup
+                .update(cx, |startup, cx| startup.go_to_list(window, cx)),
+        }
     }
 
     pub(crate) fn set_rhythm(&mut self, rhythm: Rhythm, cx: &mut Context<Self>) {
@@ -604,7 +628,7 @@ impl TaskManager {
             .border_l_1()
             .border_color(theme.border)
             .rounded_tl(px(8.0));
-        match self.problem.as_deref() {
+        let page = match self.problem.as_deref() {
             _ if self.page == Page::Startup => page.child(self.startup.clone()),
             // Numbers that may be wrong are worse than none.
             Some(problem @ SourceError::Unsupported { .. }) => {
@@ -622,7 +646,8 @@ impl TaskManager {
                 .child(self.render_list(theme, cx))
                 .children(self.render_action(theme, cx))
                 .child(self.render_details(theme)),
-        }
+        };
+        page.children(self.render_restart(theme, cx))
     }
 
     /// Whether the table is on the screen, and not a message in its place.
@@ -640,14 +665,7 @@ impl Render for TaskManager {
         let theme = Theme::of(window.appearance());
         // The button is not there in a narrow window, and must not take the keys with it.
         if !nav::has_room(window) && self.nav_focus.is_focused(window) {
-            match self.page {
-                Page::Processes => window.focus(&self.list_focus, cx),
-                Page::Performance => window.focus(&self.cards_focus, cx),
-                Page::Startup => {
-                    let startup = self.startup.clone();
-                    startup.update(cx, |startup, cx| startup.go_to_list(window, cx));
-                }
-            }
+            self.focus_page(window, cx);
         }
         // Here, because everything that can change the selection ends in a new frame.
         if self.page == Page::Processes {

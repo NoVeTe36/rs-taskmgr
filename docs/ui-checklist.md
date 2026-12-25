@@ -23,8 +23,12 @@ Phần máy không tự thử được, khoảng 20 phút. Ghi "đạt" hoặc �
      tên và số tiến trình. Đồng ý thì cả app biến mất.
    - Chuột phải vào Calculator, thử Tạm dừng, Chạy tiếp, Mức ưu tiên và Mở vị trí file. Trong danh sách,
      phím menu cũng mở được đúng menu đó.
-8. **Quyền quản trị.** Mở Notepad bằng "Run as administrator", thử dừng nó. App đưa nút xin quyền. Bấm No
-   ở hộp của Windows: app chỉ báo đã hủy, không có gì bị dừng. Thử lại và bấm Yes: đúng Notepad đó dừng.
+8. **Quyền quản trị.** Mở app như thường: Windows không hỏi gì. Mở Notepad bằng "Run as administrator", thử
+   buộc dừng nó. App báo cần quyền và đưa nút có khiên "Mở lại với quyền Administrator".
+   - Bấm nút, rồi bấm No ở hộp của Windows: app báo đã hủy và chạy tiếp, không có gì bị dừng.
+   - Sang trang Hiệu năng, bấm "Lấy quyền Administrator" ở cuối cột trái, bấm Yes: cửa sổ mới mở đúng trang
+     Hiệu năng, cửa sổ cũ tự đóng, cuối cột trái ghi "Có quyền Administrator".
+   - Trong cửa sổ mới, buộc dừng Notepad đó: dừng được và Windows không hỏi thêm lần nào.
 9. **Icon.** Icon phải giống Task Manager gốc, kể cả app từ Microsoft Store như Calculator. Cuộn nhanh:
    chữ và cột không nhảy khi icon hiện ra.
 10. **Trang Hiệu năng.** Mỗi phần của máy có một thẻ: CPU, RAM, từng ổ đĩa, mạng, từng GPU. Đường chạy từ
@@ -37,6 +41,7 @@ Phần máy không tự thử được, khoảng 20 phút. Ghi "đạt" hoặc �
     - Cùng một app phải cùng trạng thái Bật hoặc Tắt ở hai bên.
     - Chọn một app "Của bạn" không quan trọng, bấm Space để tắt. Mở lại trang Startup apps của bản gốc: nó
       phải là Disabled. Bật lại ở bản gốc, về app này bấm F5: phải thành Bật.
-    - Chọn một app "Mọi người dùng", bấm nút có khiên. Windows hỏi đúng một lần. Bấm No: app báo đã hủy,
-      trạng thái giữ nguyên. Thử lại và bấm Yes: trạng thái đổi. Đổi lại như cũ khi xong.
+    - Chọn một app "Mọi người dùng" và tắt nó: app báo cần quyền Administrator, trạng thái giữ nguyên. Bấm nút
+      có khiên, bấm Yes: app mở lại ở trang này. Tắt lại: trạng thái đổi, Windows không hỏi thêm. Đổi lại như cũ
+      khi xong.
     - Để một app ở Tắt, đăng xuất rồi đăng nhập lại: app đó không tự chạy. Bật lại nếu bạn cần nó.
