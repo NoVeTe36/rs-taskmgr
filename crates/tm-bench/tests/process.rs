@@ -23,15 +23,15 @@ fn counts_the_sockets_a_process_holds() {
 
 #[test]
 fn counts_the_handles_a_process_holds() {
+    // The other tests open and close handles of this process meanwhile. Far fewer than these.
+    const FILES: u32 = 500;
     let before = sample(std::process::id(), WINDOW).unwrap().handles;
-    let files: Vec<_> = (0..50)
+    let files: Vec<_> = (0..FILES)
         .map(|_| std::fs::File::open("Cargo.toml").unwrap())
         .collect();
     let after = sample(std::process::id(), WINDOW).unwrap().handles;
-    assert!(
-        after >= before + files.len() as u32,
-        "{before} then {after}"
-    );
+    assert!(after >= before + FILES * 9 / 10, "{before} then {after}");
+    drop(files);
 }
 
 #[test]

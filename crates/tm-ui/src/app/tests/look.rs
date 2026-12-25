@@ -116,6 +116,8 @@ fn keys_scroll_to_what_is_below(cx: &mut TestAppContext) {
 fn machine_page_follows_the_snapshots(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
     test.click("page-Performance");
+    // At the first pace, the samples that this waits for would take longer than its patience.
+    test.click("rhythm-Second");
     assert!(test.cx.debug_bounds("row-0").is_none(), "the other page");
     for chart in ["chart", "chart-Cpu", "chart-Memory", "chart-Network"] {
         let size = test.cx.debug_bounds(chart).unwrap().size;

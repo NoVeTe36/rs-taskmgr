@@ -6,13 +6,14 @@ use std::time::{Duration, Instant};
 
 use tm_core::{GpuMemory, RawGpu};
 use windows::Wdk::Graphics::Direct3D::{
-    D3DKMT_ADAPTER_PERFDATA, D3DKMT_ADAPTERINFO, D3DKMT_ADAPTERREGISTRYINFO, D3DKMT_ADAPTERTYPE,
-    D3DKMT_CLOSEADAPTER, D3DKMT_ENUMADAPTERS2, D3DKMT_QUERYADAPTERINFO, D3DKMT_QUERYSTATISTICS,
-    D3DKMT_QUERYSTATISTICS_0, D3DKMT_QUERYSTATISTICS_ADAPTER, D3DKMT_QUERYSTATISTICS_NODE,
-    D3DKMT_QUERYSTATISTICS_QUERY_NODE, D3DKMT_QUERYSTATISTICS_QUERY_SEGMENT,
-    D3DKMT_QUERYSTATISTICS_RESULT, D3DKMT_QUERYSTATISTICS_SEGMENT, D3DKMT_QUERYSTATISTICS_TYPE,
-    D3DKMT_SEGMENTSIZEINFO, D3DKMTCloseAdapter, D3DKMTEnumAdapters2, D3DKMTQueryAdapterInfo,
-    D3DKMTQueryStatistics, KMTQAITYPE_ADAPTERPERFDATA, KMTQAITYPE_ADAPTERREGISTRYINFO,
+    D3DKMT_ADAPTER_PERFDATA, D3DKMT_ADAPTERADDRESS, D3DKMT_ADAPTERINFO, D3DKMT_ADAPTERREGISTRYINFO,
+    D3DKMT_ADAPTERTYPE, D3DKMT_CLOSEADAPTER, D3DKMT_ENUMADAPTERS2, D3DKMT_QUERYADAPTERINFO,
+    D3DKMT_QUERYSTATISTICS, D3DKMT_QUERYSTATISTICS_0, D3DKMT_QUERYSTATISTICS_ADAPTER,
+    D3DKMT_QUERYSTATISTICS_NODE, D3DKMT_QUERYSTATISTICS_QUERY_NODE,
+    D3DKMT_QUERYSTATISTICS_QUERY_SEGMENT, D3DKMT_QUERYSTATISTICS_RESULT,
+    D3DKMT_QUERYSTATISTICS_SEGMENT, D3DKMT_QUERYSTATISTICS_TYPE, D3DKMT_SEGMENTSIZEINFO,
+    D3DKMTCloseAdapter, D3DKMTEnumAdapters2, D3DKMTQueryAdapterInfo, D3DKMTQueryStatistics,
+    KMTQAITYPE_ADAPTERADDRESS, KMTQAITYPE_ADAPTERPERFDATA, KMTQAITYPE_ADAPTERREGISTRYINFO,
     KMTQAITYPE_ADAPTERTYPE, KMTQAITYPE_GETSEGMENTSIZE, KMTQUERYADAPTERINFOTYPE,
 };
 use windows::Win32::Foundation::LUID;
@@ -76,6 +77,8 @@ struct Adapter {
     handle: Handle,
     luid: LUID,
     name: Arc<str>,
+    /// Bus, device and function. `None` if it does not say.
+    address: Option<[u32; 3]>,
     /// How many engines it has.
     nodes: u32,
     /// How many parts its memory has.
@@ -104,7 +107,15 @@ fn adapters() -> Option<Vec<Adapter>> {
         .collect();
     let adapters = opened.into_iter();
     let adapters = adapters.filter_map(|(handle, luid)| Adapter::new(handle, luid));
-    Some(adapters.collect())
+    let mut adapters: Vec<_> = adapters.collect();
+    adapters.sort_by_key(|adapter| place(adapter.address));
+    Some(adapters)
+}
+
+/// The place in the list. By address, a computer keeps its order from one start to the next, and
+/// the graphics of the processor come before a card. One without an address comes last.
+fn place(address: Option<[u32; 3]>) -> (bool, Option<[u32; 3]>) {
+    (address.is_none(), address)
 }
 
 impl Adapter {
@@ -130,9 +141,18 @@ impl Adapter {
         let mut names = D3DKMT_ADAPTERREGISTRYINFO::default();
         // SAFETY: this question is answered with a D3DKMT_ADAPTERREGISTRYINFO.
         let _ = unsafe { ask(&handle, KMTQAITYPE_ADAPTERREGISTRYINFO, &mut names) };
+        let mut address = D3DKMT_ADAPTERADDRESS::default();
+        // SAFETY: this question is answered with a D3DKMT_ADAPTERADDRESS.
+        let has_address = unsafe { ask(&handle, KMTQAITYPE_ADAPTERADDRESS, &mut address) };
+        let address = [
+            address.BusNumber,
+            address.DeviceNumber,
+            address.FunctionNumber,
+        ];
         Some(Self {
             handle,
             luid,
+            address: has_address.map(|()| address),
             name: until_nul(&names.AdapterString).into(),
             nodes: parts.NodeCount.min(MOST_PARTS),
             segments: parts.NbSegments.min(MOST_PARTS),
@@ -263,6 +283,14 @@ mod tests {
     #[test]
     fn question_has_the_size_that_windows_expects() {
         assert_eq!(size_of::<D3DKMT_QUERYSTATISTICS>(), 0x328);
+    }
+
+    #[test]
+    fn adapters_are_in_the_order_of_their_address() {
+        let (built_in, card) = (Some([0, 2, 0]), Some([1, 0, 0]));
+        let mut found = [None, card, built_in];
+        found.sort_by_key(|&address| place(address));
+        assert_eq!(found, [built_in, card, None]);
     }
 
     #[test]
