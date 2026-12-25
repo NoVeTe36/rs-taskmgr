@@ -21,9 +21,12 @@ pub use folded::Folded;
 pub use group::{AppGroup, group_by_app};
 pub use history::{HISTORY, History, Series};
 pub use sample::{
-    Memory, ProcessKey, RawAdapter, RawCore, RawDisk, RawProcess, RawSample, RawSystem,
+    GpuMemory, Memory, ProcessKey, RawAdapter, RawCore, RawDisk, RawGpu, RawProcess, RawSample,
+    RawSystem, Volume,
 };
-pub use snapshot::{Change, DiskRate, NetworkRate, ProcessRow, Snapshot, SystemRow};
+pub use snapshot::{
+    Change, DiskRate, DiskRow, GpuLoad, NetworkRate, ProcessRow, Snapshot, SystemRow,
+};
 pub use startup::{StartupSource, Switch, programs, read_switch, write_switch};
 pub use targets::{Target, family, is_system, targets};
 pub use tree::find_parents;

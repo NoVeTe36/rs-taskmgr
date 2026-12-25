@@ -3,8 +3,6 @@
 
 use std::ffi::OsStr;
 
-use tm_core::{DiskRate, SystemRow};
-
 /// Shown where there is no number.
 pub const NOTHING: &str = "–";
 
@@ -85,39 +83,12 @@ pub fn rate(value: Option<u64>) -> String {
     }
 }
 
-/// The whole machine as text.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Overview {
-    pub cpu: String,
-    pub memory: String,
-    pub disk_read: String,
-    pub disk_write: String,
-    pub received: String,
-    pub sent: String,
-}
-
-impl Overview {
-    #[must_use]
-    pub fn of(system: &SystemRow) -> Self {
-        let disks = system.disks.as_deref();
-        let total = |part: fn(&DiskRate) -> u64| rate(disks.map(|all| all.iter().map(part).sum()));
-        Self {
-            cpu: match system.cpu_percent {
-                Some(_) => percent(system.cpu_percent) + "%",
-                None => NOTHING.into(),
-            },
-            memory: match system.memory {
-                Some(memory) => {
-                    let used = memory.total.saturating_sub(memory.available);
-                    format!("{} / {}", bytes(used), bytes(memory.total))
-                }
-                None => NOTHING.into(),
-            },
-            disk_read: total(|disk| disk.read_per_sec),
-            disk_write: total(|disk| disk.write_per_sec),
-            received: rate(system.network.map(|network| network.received_per_sec)),
-            sent: rate(system.network.map(|network| network.sent_per_sec)),
-        }
+/// Tenths of a degree Celsius.
+#[must_use]
+pub fn temperature(tenths: Option<u32>) -> String {
+    match tenths {
+        None => NOTHING.into(),
+        Some(tenths) => format!("{} °C", decimals(f64::from(tenths) / 10.0, 0)),
     }
 }
 
@@ -127,8 +98,6 @@ fn decimals(value: f64, count: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use tm_core::{Memory, NetworkRate};
-
     use super::*;
 
     #[test]
@@ -148,57 +117,6 @@ mod tests {
         let shown = shown_text(OsStr::new(&long), 4096);
         assert_eq!(shown, "ế".repeat(4096) + "…");
         assert_eq!(shown_text(OsStr::new("abc"), 3), "abc");
-    }
-
-    #[test]
-    fn missing_numbers_show_a_dash() {
-        let nothing = Overview::of(&SystemRow::default());
-        for text in [
-            nothing.cpu,
-            nothing.memory,
-            nothing.disk_read,
-            nothing.disk_write,
-            nothing.received,
-            nothing.sent,
-        ] {
-            assert_eq!(text, "–");
-        }
-    }
-
-    #[test]
-    fn overview_adds_up_the_disks() {
-        let disk = |id, read_per_sec| DiskRate {
-            id,
-            read_per_sec,
-            write_per_sec: 0,
-            busy_percent: 0.0,
-        };
-        let system = SystemRow {
-            cpu_percent: Some(12.5),
-            core_percent: vec![],
-            memory: Some(Memory {
-                total: 32 << 30,
-                available: 16 << 30,
-                commit_used: 0,
-                commit_limit: 0,
-            }),
-            disks: Some(vec![disk(0, 1 << 20), disk(1, 2 << 20)]),
-            network: Some(NetworkRate {
-                received_per_sec: 1 << 20,
-                sent_per_sec: 20_480,
-            }),
-        };
-        assert_eq!(
-            Overview::of(&system),
-            Overview {
-                cpu: "12,5%".into(),
-                memory: "16,00 GB / 32,00 GB".into(),
-                disk_read: "3,0 MB/s".into(),
-                disk_write: "0".into(),
-                received: "1,0 MB/s".into(),
-                sent: "20 KB/s".into(),
-            }
-        );
     }
 
     #[test]

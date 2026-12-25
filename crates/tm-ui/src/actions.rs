@@ -521,7 +521,8 @@ impl TaskManager {
             .flex()
             .items_center()
             .gap_2()
-            .px_3()
+            .pl_5()
+            .pr_3()
             .py_1()
             .bg(if is_problem {
                 theme.warning

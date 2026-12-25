@@ -10,14 +10,15 @@ use tm_collector::{
     SourceError, StartupError, StartupKey, SystemSource,
 };
 use tm_core::{
-    Column, DiskRate, Memory, NetworkRate, ProcessKey, RawProcess, RawSample, Series, Snapshot,
-    Switch, SystemRow,
+    Column, DiskRate, DiskRow, ProcessKey, RawProcess, RawSample, Series, Snapshot, Switch,
+    SystemRow,
 };
 
 use super::*;
 use crate::actions::{Answer, State, Verb};
 use crate::table::{Item, Layout};
 
+mod look;
 mod startup;
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -351,6 +352,13 @@ impl<'a> Test<'a> {
             .center()
     }
 
+    /// Its buttons are on the page about the machine.
+    fn set_rhythm(&mut self, selector: &'static str) {
+        self.click("page-Performance");
+        self.click(selector);
+        self.click("page-Processes");
+    }
+
     fn click(&mut self, selector: &'static str) {
         let position = self.center(selector);
         self.cx.simulate_click(position, Modifiers::default());
@@ -515,8 +523,7 @@ fn layout_buttons_switch_views(cx: &mut TestAppContext) {
 #[gpui::test]
 fn tab_and_enter_reach_a_button(cx: &mut TestAppContext) {
     let test = Test::new(three(), cx);
-    test.cx
-        .simulate_keystrokes("ctrl-f tab tab tab tab tab enter");
+    test.cx.simulate_keystrokes("ctrl-f tab tab enter");
     // Buttons act on the release.
     test.cx.simulate_event(gpui::KeyUpEvent {
         keystroke: gpui::Keystroke::parse("enter").unwrap(),
@@ -556,7 +563,7 @@ fn minimising_pauses_sampling(cx: &mut TestAppContext) {
 #[gpui::test]
 fn restoring_keeps_a_chosen_pause(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
-    test.click("rhythm-Paused");
+    test.set_rhythm("rhythm-Paused");
     test.cx.simulate_visibility_change(WindowVisibility::Hidden);
     test.cx
         .simulate_visibility_change(WindowVisibility::Visible);
@@ -565,7 +572,7 @@ fn restoring_keeps_a_chosen_pause(cx: &mut TestAppContext) {
     let before = test.world.samples();
     thread::sleep(QUIET);
     assert_eq!(test.world.samples(), before);
-    test.click("rhythm-Second");
+    test.set_rhythm("rhythm-Second");
     thread::sleep(QUIET);
     assert!(test.world.samples() > before);
 }
@@ -592,7 +599,7 @@ fn says_how_old_the_numbers_are(cx: &mut TestAppContext) {
     assert_eq!(stale(&test), Some(7));
     assert!(test.cx.debug_bounds("warning").is_some());
 
-    test.click("rhythm-Paused");
+    test.set_rhythm("rhythm-Paused");
     advance(&mut test, Duration::from_secs(60));
     assert_eq!(stale(&test), None);
     assert!(test.cx.debug_bounds("warning").is_none());
@@ -613,61 +620,16 @@ fn age_goes_on_while_the_window_is_hidden(cx: &mut TestAppContext) {
     test.cx.run_until_parked();
     assert_eq!(stale(&test), Some(360));
 
-    test.click("rhythm-Paused");
+    test.set_rhythm("rhythm-Paused");
     advance(&mut test, Duration::from_secs(40));
     assert_eq!(stale(&test), None);
     // After a pause, the source gets as long as after any other snapshot.
-    test.click("rhythm-Second");
+    test.set_rhythm("rhythm-Second");
     advance(&mut test, Duration::from_secs(2));
     assert_eq!(stale(&test), None);
     advance(&mut test, Duration::from_secs(1));
     assert_eq!(stale(&test), Some(403));
     drop(hang);
-}
-
-#[gpui::test]
-fn overview_keeps_its_height(cx: &mut TestAppContext) {
-    let mut test = Test::new(three(), cx);
-    test.click("rhythm-Paused");
-    for cores in [8, 16, 32, 64] {
-        for width in [720.0, 800.0, 900.0, 1000.0, 1400.0] {
-            test.cx.simulate_resize(size(px(width), px(680.0)));
-            let heights = [0, 20 << 10, 99 << 20, 5 << 30].map(|rate| {
-                let snapshot = Snapshot {
-                    system: SystemRow {
-                        cpu_percent: Some(if rate == 0 { 0.0 } else { 100.0 }),
-                        core_percent: vec![50.0; cores],
-                        memory: Some(Memory {
-                            total: 128 << 30,
-                            available: if rate == 0 { 128 << 30 } else { 1 << 30 },
-                            commit_used: 0,
-                            commit_limit: 0,
-                        }),
-                        disks: Some(vec![DiskRate {
-                            id: 0,
-                            read_per_sec: rate,
-                            write_per_sec: rate,
-                            busy_percent: 0.0,
-                        }]),
-                        network: Some(NetworkRate {
-                            received_per_sec: rate,
-                            sent_per_sec: rate,
-                        }),
-                    },
-                    ..Snapshot::default()
-                };
-                test.view.update(test.cx, |view, cx| {
-                    view.taken += Duration::from_secs(1);
-                    view.history.push(view.taken, &snapshot.system);
-                    view.table.show(Arc::new(snapshot));
-                    cx.notify();
-                });
-                test.cx.run_until_parked();
-                test.cx.debug_bounds("overview").unwrap().size.height
-            });
-            assert_eq!(heights, [heights[0]; 4], "{cores} processors, {width} px");
-        }
-    }
 }
 
 #[gpui::test]
@@ -1393,18 +1355,6 @@ fn slow_icons_do_not_stop_the_table(cx: &mut TestAppContext) {
     assert_eq!(edges(&mut test), before);
     let shown = test.view.update(test.cx, |view, _| icons(view));
     assert_eq!(shown, 3);
-}
-
-#[gpui::test]
-fn charts_are_there_and_follow_the_snapshots(cx: &mut TestAppContext) {
-    let mut test = Test::new(three(), cx);
-    for chart in ["chart-Cpu", "chart-Memory", "chart-Disk", "chart-Network"] {
-        let size = test.cx.debug_bounds(chart).unwrap().size;
-        assert!(size.width > px(60.0) && size.height > px(20.0), "{chart}");
-    }
-    let count = |view: &TaskManager| view.history.points(Series::Memory, view.taken).count();
-    let first = test.view.read_with(test.cx, |view, _| count(view));
-    test.wait_until(|view| count(view) > first + 5);
 }
 
 #[gpui::test]

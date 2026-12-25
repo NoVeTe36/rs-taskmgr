@@ -7,13 +7,16 @@ use tm_core::Column;
 
 use crate::actions::Verb;
 use crate::app::TaskManager;
-use crate::control::button;
+use crate::control::{Glyph, button, glyph, mark};
+use crate::format;
+use crate::machine;
 use crate::scrollbar::{Thumb, thumb};
 use crate::table::{Cells, Item, Line, Step};
 use crate::text;
 use crate::theme::Theme;
 
-pub const ROW_HEIGHT: Pixels = px(28.0);
+pub const ROW_HEIGHT: Pixels = px(32.0);
+const HEADER_HEIGHT: Pixels = px(52.0);
 const INDENT: f32 = 16.0;
 pub const ICON_SIZE: Pixels = px(16.0);
 /// Deeper lines are not indented further, so that their names stay in the column.
@@ -131,26 +134,55 @@ impl TaskManager {
 
     fn render_header(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let sort = self.table.sort();
+        let (cpu, memory) = machine::totals(self.table.system());
+        let io = format::rate(self.table.io_per_sec());
         let title = |column: Column| {
+            // Of the whole machine, above the column that it is the sum of.
+            let total = match column {
+                Column::Name | Column::Pid | Column::PrivateBytes => "",
+                Column::Cpu => &cpu,
+                Column::WorkingSet => &memory,
+                Column::Io => &io,
+            };
             let name = text::column(column);
             let arrow = match (sort.column == column, sort.descending) {
                 (false, _) => "",
                 (true, true) => " ▼",
                 (true, false) => " ▲",
             };
-            let button = button(name, format!("{name}{arrow}"), theme)
-                .debug_selector(|| format!("header-{column:?}"))
-                .w_full()
-                .px_2()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.table.sort_by(column);
-                    cx.notify();
-                }));
-            if column == Column::Name {
-                button.child(format!("{name}{arrow}"))
-            } else {
-                button.text_right().child(format!("{name}{arrow}"))
-            }
+            let button = button(
+                name,
+                format!("{name}{arrow} {total}").trim_end().to_owned(),
+                theme,
+            )
+            .debug_selector(|| format!("header-{column:?}"))
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .px_2()
+            .pb_1()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.table.sort_by(column);
+                cx.notify();
+            }));
+            button
+                .when(column != Column::Name, gpui::Styled::items_end)
+                .when(column == Column::Name, gpui::Styled::pl_5)
+                .whitespace_nowrap()
+                .child(
+                    div()
+                        .text_size(px(17.0))
+                        .line_height(px(22.0))
+                        .text_color(theme.text)
+                        .child(total.to_owned()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .line_height(px(18.0))
+                        .child(format!("{name}{arrow}")),
+                )
         };
         columns(
             title(Column::Name),
@@ -162,7 +194,8 @@ impl TaskManager {
                 title(Column::Io),
             ],
         )
-        .bg(theme.panel)
+        .flex_none()
+        .h(HEADER_HEIGHT)
         .border_b_1()
         .border_color(theme.border)
         .text_color(theme.muted)
@@ -186,6 +219,7 @@ impl TaskManager {
         } = self.table.cells(position)?;
         let count = self.table.lines().len();
         let selected = self.table.selected_line() == Some(position);
+        let [cpu_heat, set_heat, private_heat, io_heat] = self.table.heat(position)?;
         let numbers = [
             (Column::Pid, pid),
             (Column::Cpu, cpu),
@@ -200,7 +234,20 @@ impl TaskManager {
             .collect::<Vec<_>>()
             .join(", ");
         let label = text::line_label(&name, position + 1, count);
-        let cell = |(_, value): (Column, String)| div().w_full().px_2().text_right().child(value);
+        let heats = [0, cpu_heat, set_heat, private_heat, io_heat];
+        let mut heats = heats.into_iter();
+        let cells = numbers.map(|(_, value)| {
+            let heat = heats.next().and_then(|heat| theme.heat.get(heat).copied());
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .px_2()
+                .whitespace_nowrap()
+                .when_some(heat, gpui::Styled::bg)
+                .child(value)
+        });
 
         let arrow = self.render_arrow(position, line, &item, theme, cx);
         let program = self.table.program(position);
@@ -216,12 +263,13 @@ impl TaskManager {
         let name = div()
             .flex()
             .items_center()
+            .size_full()
             .overflow_hidden()
-            .pl(px(4.0 + INDENT * depth))
+            .pl(px(8.0 + INDENT * depth))
             .child(arrow)
             .child(icon)
             .child(div().flex_1().min_w_0().truncate().child(name));
-        let row = columns(name, numbers.map(cell))
+        let row = columns(name, cells)
             .id(position)
             .debug_selector(|| format!("row-{position}"))
             .role(Role::ListItem)
@@ -232,7 +280,8 @@ impl TaskManager {
             .aria_selected(selected)
             .when(selected, |row| row.aria_active_descendant())
             .h(ROW_HEIGHT)
-            .when(selected, |row| row.bg(theme.selected))
+            .relative()
+            .when(selected, |row| row.bg(theme.selected).child(mark(theme)))
             .when(!selected, |row| row.hover(|row| row.bg(theme.hover)))
             .on_a11y_action(AccessibleAction::Click, {
                 let (view, item) = (cx.weak_entity(), item.clone());
@@ -273,6 +322,9 @@ impl TaskManager {
         let space = div()
             .id(("arrow", position))
             .w(px(INDENT))
+            .h_full()
+            .flex()
+            .items_center()
             .flex_none()
             .text_color(theme.muted);
         let Some(open) = line.open().filter(|_| self.table.can_fold()) else {
@@ -293,7 +345,14 @@ impl TaskManager {
                     cx.notify();
                 }),
             )
-            .child(if open { "▾" } else { "▸" })
+            .child(glyph(
+                if open {
+                    Glyph::ChevronDown
+                } else {
+                    Glyph::ChevronRight
+                },
+                10.0,
+            ))
     }
 
     fn select(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
@@ -302,7 +361,12 @@ impl TaskManager {
         cx.notify();
     }
 
-    fn act_on_selected(&mut self, verb: Verb, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn act_on_selected(
+        &mut self,
+        verb: Verb,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(subject) = self.table.subject() {
             self.act(verb, &subject, window, cx);
         }
@@ -417,17 +481,16 @@ fn follow_mouse(cx: &mut Context<TaskManager>) -> impl IntoElement {
 
 /// The same widths for the header and for each line.
 fn columns<E: IntoElement>(name: impl IntoElement, numbers: [E; 5]) -> gpui::Div {
-    let widths = [80.0, 80.0, 120.0, 120.0, 110.0].map(px);
+    let widths = [72.0, 76.0, 104.0, 104.0, 96.0].map(px);
     div()
         .w_full()
         .flex()
-        .items_center()
         .pr(SCROLLBAR_WIDTH)
-        .child(div().flex_1().min_w_0().child(name))
+        .child(div().flex_1().min_w_0().h_full().child(name))
         .children(
             numbers
                 .into_iter()
                 .zip(widths)
-                .map(|(number, width)| div().w(width).flex_none().child(number)),
+                .map(|(number, width)| div().w(width).h_full().flex_none().child(number)),
         )
 }

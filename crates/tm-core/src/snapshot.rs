@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::folded::Folded;
-use crate::sample::{Memory, ProcessKey};
+use crate::sample::{GpuMemory, Memory, ProcessKey, Volume};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProcessRow {
@@ -23,9 +23,14 @@ pub struct ProcessRow {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DiskRate {
+pub struct DiskRow {
     /// N in `PhysicalDriveN`.
     pub id: u32,
+    pub rate: Option<DiskRate>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiskRate {
     pub read_per_sec: u64,
     pub write_per_sec: u64,
     pub busy_percent: f32,
@@ -37,6 +42,18 @@ pub struct NetworkRate {
     pub sent_per_sec: u64,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct GpuLoad {
+    pub luid: u64,
+    pub name: Arc<str>,
+    /// How busy its busiest engine is.
+    pub busy_percent: Option<f32>,
+    pub dedicated: GpuMemory,
+    pub shared: GpuMemory,
+    /// Tenths of a degree Celsius.
+    pub temperature: Option<u32>,
+}
+
 /// The whole machine. `None` also means that Windows would not say.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SystemRow {
@@ -44,8 +61,10 @@ pub struct SystemRow {
     /// One entry per logical processor, or none while there is nothing to compare with.
     pub core_percent: Vec<f32>,
     pub memory: Option<Memory>,
-    pub disks: Option<Vec<DiskRate>>,
+    pub disks: Option<Vec<DiskRow>>,
+    pub volumes: Vec<Volume>,
     pub network: Option<NetworkRate>,
+    pub gpus: Vec<GpuLoad>,
 }
 
 /// What differs from the snapshot just before this one.
