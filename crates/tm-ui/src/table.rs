@@ -9,7 +9,7 @@ use tm_core::{
     arrange_tree, group_by_app,
 };
 
-use crate::format;
+use crate::{format, heat};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
@@ -231,6 +231,46 @@ impl Table {
                 }
             }
         })
+    }
+
+    /// How strongly the processor, both kinds of memory and the I/O of a line are coloured.
+    #[must_use]
+    pub fn heat(&self, line: usize) -> Option<[usize; 4]> {
+        let (cpu, working_set, private_bytes, io) = match *self.lines.get(line)? {
+            Line::Process { row, .. } => {
+                let row = self.snapshot.processes.get(row)?;
+                (
+                    row.cpu_percent,
+                    row.working_set,
+                    row.private_bytes,
+                    row.io_per_sec,
+                )
+            }
+            Line::App { group, .. } => {
+                let group = self.groups.get(group)?;
+                (
+                    group.cpu_percent,
+                    group.working_set,
+                    group.private_bytes,
+                    group.io_per_sec,
+                )
+            }
+        };
+        let total = self.snapshot.system.memory.map(|memory| memory.total);
+        Some([
+            heat::cpu(cpu),
+            heat::memory(working_set, total),
+            heat::memory(private_bytes, total),
+            heat::io(io),
+        ])
+    }
+
+    /// Bytes per second of all processes, whatever the filter hides.
+    #[must_use]
+    pub fn io_per_sec(&self) -> Option<u64> {
+        let rows = self.snapshot.processes.iter();
+        rows.filter_map(|row| row.io_per_sec)
+            .reduce(u64::saturating_add)
     }
 
     /// The program of a line: its folded path, and the path itself, if Windows tells.

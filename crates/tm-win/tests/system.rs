@@ -71,6 +71,41 @@ fn disk_counters_grow_after_writes() {
     assert!(grown >= 64 * MB, "{grown}");
 }
 
+#[test]
+fn windows_is_on_a_listed_disk() {
+    let system = read(&mut WindowsSource::new().unwrap());
+    let drive = std::env::var("SystemDrive").unwrap();
+    let mut volumes = system.volumes.iter();
+    let volume = volumes
+        .find(|volume| drive.starts_with(volume.letter))
+        .unwrap();
+    let disks = system.disks.unwrap();
+    assert!(disks.iter().any(|disk| disk.id == volume.disk));
+}
+
+/// A computer without a graphics card, as those of GitHub, has none in the list.
+#[test]
+fn graphics_adapters_make_sense() {
+    let mut source = WindowsSource::new().unwrap();
+    let (before, after) = (read(&mut source).gpus, read(&mut source).gpus);
+    assert_eq!(before.len(), after.len());
+    for (before, after) in before.iter().zip(&after) {
+        assert_eq!((before.luid, &before.name), (after.luid, &after.name));
+        assert!(
+            !after.name.is_empty() && !after.engines.is_empty(),
+            "{after:?}"
+        );
+        let mut engines = before.engines.iter().zip(&after.engines);
+        assert!(engines.all(|(before, after)| before <= after), "{after:?}");
+        assert!(after.shared.total > 0, "{after:?}");
+        // In tenths of a degree.
+        assert!(
+            after.temperature.is_none_or(|t| (100..1200).contains(&t)),
+            "{after:?}"
+        );
+    }
+}
+
 /// Needs a connected network adapter.
 #[test]
 fn loopback_is_not_listed() {

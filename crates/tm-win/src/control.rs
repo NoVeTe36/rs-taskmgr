@@ -448,10 +448,14 @@ mod tests {
         WindowsSource::new().unwrap().sample(&mut sample).unwrap();
         let mut found = sample.processes.iter();
         let csrss = found.find(|process| *process.name == *OsStr::new("csrss.exe"));
-        let Ok(process) = Process::open(csrss.unwrap().key) else {
-            panic!("cannot open csrss.exe");
-        };
-        assert_eq!(refuse_critical(&process), Err(ControlError::Critical));
+        match open(csrss.unwrap().key, PROCESS_ACCESS_RIGHTS::default()) {
+            Ok(process) => assert_eq!(refuse_critical(&process), Err(ControlError::Critical)),
+            // Without administrator rights, Windows does not even let anyone ask.
+            Err(error) => {
+                assert!(!is_elevated().unwrap());
+                assert_eq!(error, ControlError::NeedsAdministrator);
+            }
+        }
     }
 
     #[test]

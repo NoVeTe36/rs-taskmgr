@@ -1,10 +1,10 @@
-//! Processors, memory, disks and network of the whole computer.
+//! Processors, memory, disks, network and graphics of the whole computer.
 
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::time::{Duration, Instant};
 
-use tm_core::{Memory, RawAdapter, RawCore, RawDisk, RawSystem};
+use tm_core::{Memory, RawAdapter, RawCore, RawDisk, RawSystem, Volume};
 use windows::Wdk::System::SystemInformation::SystemProcessorPerformanceInformation;
 use windows::Win32::Foundation::{HANDLE, NTSTATUS};
 use windows::Win32::NetworkManagement::IpHelper::{
@@ -12,19 +12,28 @@ use windows::Win32::NetworkManagement::IpHelper::{
 };
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
+    GetLogicalDrives, OPEN_EXISTING,
 };
 use windows::Win32::System::IO::DeviceIoControl;
-use windows::Win32::System::Ioctl::{DISK_PERFORMANCE, IOCTL_DISK_PERFORMANCE};
+use windows::Win32::System::Ioctl::{
+    DISK_PERFORMANCE, IOCTL_DISK_PERFORMANCE, VOLUME_DISK_EXTENTS,
+};
 use windows::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
 use windows::Win32::System::Threading::GetActiveProcessorGroupCount;
-use windows::Win32::System::WindowsProgramming::SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION;
+use windows::Win32::System::WindowsProgramming::{
+    DRIVE_FIXED, DRIVE_REMOVABLE, SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION,
+};
 use windows::core::HSTRING;
+
+use crate::gpu::GpuReader;
 
 /// How often to look for disks that were plugged in.
 const DISK_SEARCH_INTERVAL: Duration = Duration::from_secs(10);
 /// Disk numbers can have gaps, so every one below this is tried.
 const MAX_DISKS: u32 = 32;
+/// Missing from the `windows` crate. CTL_CODE of device type 0x56 and function 0, for anyone.
+const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x56 << 16;
 /// The most logical processors a processor group can have.
 const GROUP_SIZE: usize = 64;
 
@@ -35,7 +44,9 @@ const FILTER_INTERFACE: u8 = 1 << 1;
 #[derive(Debug, Default)]
 pub(crate) struct SystemReader {
     disk_ids: Vec<u32>,
+    volumes: Vec<Volume>,
     disks_searched: Option<Instant>,
+    gpus: GpuReader,
 }
 
 impl SystemReader {
@@ -44,7 +55,9 @@ impl SystemReader {
         read_cores(&mut out.cores);
         out.memory = memory().ok();
         out.disks = self.disks();
+        out.volumes.clone_from(&self.volumes);
         out.adapters = adapters().ok();
+        out.gpus = self.gpus.read();
     }
 
     fn disks(&mut self) -> Option<Vec<RawDisk>> {
@@ -55,6 +68,7 @@ impl SystemReader {
             self.disks_searched = Some(Instant::now());
             self.disk_ids.clear();
             self.disk_ids.extend(0..MAX_DISKS);
+            self.volumes = volumes();
         }
         let mut disks = Vec::new();
         // One that fails was unplugged, or never there. It is tried again at the next search.
@@ -126,10 +140,60 @@ fn memory() -> windows::core::Result<Memory> {
     })
 }
 
-/// Opens the disk only for the call: a handle kept open would stop the user from ejecting a USB
-/// drive.
 fn disk(id: u32) -> windows::core::Result<RawDisk> {
-    let path = HSTRING::from(format!(r"\\.\PhysicalDrive{id}"));
+    // SAFETY: this question is answered with a DISK_PERFORMANCE.
+    let counters: DISK_PERFORMANCE =
+        unsafe { ask_device(&format!("PhysicalDrive{id}"), IOCTL_DISK_PERFORMANCE) }?;
+    Ok(RawDisk {
+        id,
+        read_bytes: counters.BytesRead.cast_unsigned(),
+        write_bytes: counters.BytesWritten.cast_unsigned(),
+        idle: counters.IdleTime.cast_unsigned(),
+        clock: counters.QueryTime.cast_unsigned(),
+    })
+}
+
+/// The letters of the drives in this computer, and where each one is.
+fn volumes() -> Vec<Volume> {
+    // SAFETY: takes nothing.
+    let drives = unsafe { GetLogicalDrives() };
+    let letters = ('A'..='Z')
+        .zip(0..)
+        .filter(|(_, bit)| drives & 1 << bit != 0);
+    letters
+        .filter_map(|(letter, _)| {
+            let root = HSTRING::from(format!(r"{letter}:\"));
+            // SAFETY: `root` is a live, NUL-terminated string.
+            let kind = unsafe { GetDriveTypeW(&root) };
+            // Others are not on a disk, or are in another computer that may not answer.
+            if kind != DRIVE_FIXED && kind != DRIVE_REMOVABLE {
+                return None;
+            }
+            // SAFETY: this question is answered with a VOLUME_DISK_EXTENTS. A volume on several
+            // disks does not fit, and then has no letter here.
+            let extents: VOLUME_DISK_EXTENTS =
+                unsafe { ask_device(&format!("{letter}:"), IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS) }
+                    .ok()?;
+            let [first] = extents.Extents;
+            (extents.NumberOfDiskExtents > 0).then_some(Volume {
+                letter,
+                disk: first.DiskNumber,
+            })
+        })
+        .collect()
+}
+
+/// Asks the driver of a device. Opens the device only for the call: a handle kept open would stop
+/// the user from ejecting a USB drive.
+///
+/// # Safety
+///
+/// `Answer` must be the type that the driver writes for `question`.
+unsafe fn ask_device<Answer: Default>(
+    device: &str,
+    question: u32,
+) -> windows::core::Result<Answer> {
+    let path = HSTRING::from(format!(r"\\.\{device}"));
     // SAFETY: `path` is a live, NUL-terminated string. Access 0 is enough to read the counters,
     // and needs no administrator rights.
     let handle = unsafe {
@@ -146,28 +210,23 @@ fn disk(id: u32) -> windows::core::Result<RawDisk> {
     // SAFETY: the handle was just opened here and has no other owner.
     let handle = unsafe { OwnedHandle::from_raw_handle(handle.0) };
 
-    let mut counters = DISK_PERFORMANCE::default();
+    let mut answer = Answer::default();
     let mut length = 0;
-    // SAFETY: the handle is open, `counters` is writable for the size given and `length` is live.
+    // SAFETY: the handle is open, `answer` is writable for the size given and `length` is live. The
+    // caller answers for its type.
     unsafe {
         DeviceIoControl(
             HANDLE(handle.as_raw_handle()),
-            IOCTL_DISK_PERFORMANCE,
+            question,
             None,
             0,
-            Some((&raw mut counters).cast()),
-            size_of::<DISK_PERFORMANCE>() as u32,
+            Some((&raw mut answer).cast()),
+            size_of::<Answer>() as u32,
             Some(&mut length),
             None,
         )
     }?;
-    Ok(RawDisk {
-        id,
-        read_bytes: counters.BytesRead.cast_unsigned(),
-        write_bytes: counters.BytesWritten.cast_unsigned(),
-        idle: counters.IdleTime.cast_unsigned(),
-        clock: counters.QueryTime.cast_unsigned(),
-    })
+    Ok(answer)
 }
 
 /// The adapters that are real devices and connected. Filters and virtual adapters count the same

@@ -1,49 +1,84 @@
-//! A small line of the last minute.
+//! The last minute as a line, filled below.
 
-use gpui::{IntoElement, PathBuilder, Pixels, canvas, point, prelude::*, px};
-
-use crate::theme::Theme;
+use gpui::{
+    Bounds, IntoElement, PathBuilder, Pixels, Rgba, Window, canvas, fill, point, prelude::*, px,
+    size,
+};
 
 const LINE: Pixels = px(1.5);
 
+/// How much of the colour is left below the line.
+const FILL: f32 = 0.2;
+const COLUMNS: u8 = 12;
+const ROWS: u8 = 10;
+
 /// `points` is what [`History::points`](tm_core::History::points) gives, and `top` the value at
-/// the upper edge.
+/// the upper edge. Without `grid`, there are no lines behind it.
 pub fn chart(
     points: impl Iterator<Item = (f32, Option<f32>)>,
     top: f32,
-    theme: Theme,
+    color: Rgba,
+    grid: Option<Rgba>,
 ) -> impl IntoElement {
     let lines = lines(points, top);
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
+            if let Some(color) = grid {
+                paint_grid(bounds, color, window);
+            }
             // Half of the line would be outside at the edges.
             let (width, height) = (bounds.size.width, bounds.size.height - LINE);
             let place = |(x, y): (f32, f32)| {
                 bounds.origin + point(width * x, LINE / 2.0 + height * (1.0 - y))
             };
             for line in &lines {
-                let mut path = PathBuilder::stroke(LINE);
-                let mut points = line.iter().copied().map(place);
-                let Some(first) = points.next() else {
+                let (Some(&first), Some(&last)) = (line.first(), line.last()) else {
                     continue;
                 };
-                path.move_to(first);
+                let mut path = PathBuilder::stroke(LINE);
+                path.move_to(place(first));
                 // A value between two gaps still has to be seen.
                 if line.len() == 1 {
-                    path.line_to(first + point(LINE, px(0.0)));
+                    path.line_to(place(first) + point(LINE, px(0.0)));
                 }
-                for next in points {
-                    path.line_to(next);
+                let mut area = PathBuilder::fill();
+                area.move_to(point(place(first).x, bounds.bottom()));
+                area.line_to(place(first));
+                for &next in line.iter().skip(1) {
+                    path.line_to(place(next));
+                    area.line_to(place(next));
                 }
-                // Fails for a line without any extent, which nobody would see.
+                area.line_to(point(place(last).x, bounds.bottom()));
+                area.close();
+                // Both fail for something without any extent, which nobody would see.
+                if let Ok(area) = area.build() {
+                    window.paint_path(area, color.alpha(FILL));
+                }
                 if let Ok(path) = path.build() {
-                    window.paint_path(path, theme.accent);
+                    window.paint_path(path, color);
                 }
             }
         },
     )
     .size_full()
+}
+
+/// The lines between the edges, which have a border already.
+fn paint_grid(bounds: Bounds<Pixels>, color: Rgba, window: &mut Window) {
+    let line = px(1.0);
+    for column in 1..COLUMNS {
+        let x = bounds.size.width * (f32::from(column) / f32::from(COLUMNS));
+        let place = bounds.origin + point(x.floor(), px(0.0));
+        let line = Bounds::new(place, size(line, bounds.size.height));
+        window.paint_quad(fill(line, color));
+    }
+    for row in 1..ROWS {
+        let y = bounds.size.height * (f32::from(row) / f32::from(ROWS));
+        let place = bounds.origin + point(px(0.0), y.floor());
+        let line = Bounds::new(place, size(bounds.size.width, line));
+        window.paint_quad(fill(line, color));
+    }
 }
 
 /// The parts between the gaps, from 0 to 1 to the right and upwards.

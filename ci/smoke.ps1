@@ -17,11 +17,15 @@ $app = Start-Process $Exe -PassThru
 try {
     Start-Sleep 10
     Save-Screen "$Out/start.png"
-    # To the filter, back to the button of the page before it, and press that.
+    # To the filter, back to the last button in the column of pages, and press that.
     (New-Object -ComObject WScript.Shell).AppActivate($app.Id) | Out-Null
     [System.Windows.Forms.SendKeys]::SendWait('^f+{TAB}{ENTER}')
     Start-Sleep 3
     Save-Screen "$Out/startup.png"
+    # And to the button above it.
+    [System.Windows.Forms.SendKeys]::SendWait('^f+{TAB}+{TAB}{ENTER}')
+    Start-Sleep 5
+    Save-Screen "$Out/performance.png"
 
     $app.Refresh()
     if ($app.HasExited) { throw "the program stopped with exit code $($app.ExitCode)" }

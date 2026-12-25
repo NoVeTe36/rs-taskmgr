@@ -61,13 +61,44 @@ pub struct RawAdapter {
     pub sent: u64,
 }
 
-/// Whole-machine counters. A part that could not be read is `None`, or empty for `cores`.
+/// A drive letter, and the disk that it is on. A drive across several disks has none here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Volume {
+    pub letter: char,
+    /// N in `PhysicalDriveN`.
+    pub disk: u32,
+}
+
+/// Bytes of memory that a graphics adapter uses, and how many it can.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuMemory {
+    pub used: u64,
+    pub total: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawGpu {
+    pub luid: u64,
+    pub name: Arc<str>,
+    /// For each engine, how long it has worked, in 100 ns units.
+    pub engines: Vec<u64>,
+    /// On the adapter itself.
+    pub dedicated: GpuMemory,
+    /// In the memory of the computer.
+    pub shared: GpuMemory,
+    /// Tenths of a degree Celsius, if the driver tells.
+    pub temperature: Option<u32>,
+}
+
+/// Whole-machine counters. A part that could not be read is `None`, or empty.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RawSystem {
     pub cores: Vec<RawCore>,
     pub memory: Option<Memory>,
     pub disks: Option<Vec<RawDisk>>,
+    pub volumes: Vec<Volume>,
     pub adapters: Option<Vec<RawAdapter>>,
+    pub gpus: Vec<RawGpu>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

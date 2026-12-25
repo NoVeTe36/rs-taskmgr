@@ -23,11 +23,11 @@ use tm_core::{Folded, StartupSource, Switch};
 
 use crate::actions::{Elevation, Locate, away};
 use crate::app::{Escape, GoToFilter, NextControl, PreviousControl};
-use crate::control::button;
+use crate::control::{Glyph, button, command, mark, title_row};
 use crate::format::shown_text;
 use crate::icons::Icons;
 use crate::input::{Changed, TextInput};
-use crate::list::{Down, First, ICON_SIZE, Last, OpenMenu, PageDown, PageUp, ROW_HEIGHT, Up};
+use crate::list::{Down, First, ICON_SIZE, Last, OpenMenu, PageDown, PageUp, Up};
 use crate::menu::Choose;
 use crate::scrollbar::thumb;
 use crate::text;
@@ -45,6 +45,8 @@ pub type OpenSettings = Arc<dyn Fn() -> Result<(), ControlError> + Send + Sync>;
 const NAME_LIMIT: usize = 200;
 const PATH_LIMIT: usize = 1024;
 const SCROLLBAR_WIDTH: Pixels = px(12.0);
+const ROW_HEIGHT: Pixels = px(40.0);
+const HEADER_HEIGHT: Pixels = px(34.0);
 
 /// What the page needs from the platform.
 pub struct StartupServices {
@@ -84,6 +86,7 @@ impl Row {
         }
     }
 
+    /// Its source, its file and its state.
     fn cells(&self) -> [String; 3] {
         let StartupEntry { key, switch, file } = &self.entry;
         let file = match file {
@@ -92,9 +95,9 @@ impl Row {
             StartupFile::Remote(path) => text::remote(&shown_text(path, PATH_LIMIT)),
         };
         [
-            text::switch(*switch).into(),
             text::startup_source(key.source).into(),
             file,
+            text::switch(*switch).into(),
         ]
     }
 }
@@ -298,7 +301,7 @@ impl StartupPage {
         self.rows.get(*self.lines.get(line)?)
     }
 
-    fn selected_line(&self) -> Option<usize> {
+    pub(crate) fn selected_line(&self) -> Option<usize> {
         let selected = self.selected.as_ref()?;
         (0..self.lines.len())
             .find(|&line| self.row(line).is_some_and(|row| row.entry.key == *selected))
@@ -515,7 +518,8 @@ impl StartupPage {
         Some(list.origin + point(px(24.0), down))
     }
 
-    fn render_toolbar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// What can be done with the selected entry. Always as high, so that the list does not move.
+    fn render_selection(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let buttons = self.commands().into_iter().map(|command| {
             let name = self.name_of(command);
             let (id, focus) = match command {
@@ -536,14 +540,36 @@ impl StartupPage {
                 }))
                 .child(name)
         });
+        let name = match self.selected_row() {
+            Some(row) => row.name.clone(),
+            None => text::NO_ENTRY_SELECTED.into(),
+        };
         div()
+            .flex_none()
             .flex()
             .items_center()
             .gap_2()
-            .p_2()
-            .child(div().w(px(280.0)).child(self.filter.clone()))
-            .child(div().flex_1())
+            .h(px(44.0))
+            .pl_5()
+            .pr_3()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(div().flex_1().min_w_0().truncate().child(name))
             .children(buttons)
+    }
+
+    fn render_title(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        title_row(text::STARTUP, theme)
+            .child(div().w(px(250.0)).child(self.filter.clone()))
+            .child(
+                command(
+                    "startup-settings",
+                    Glyph::Settings,
+                    text::STARTUP_SETTINGS,
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+            )
     }
 
     fn render_list(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -647,13 +673,21 @@ impl StartupPage {
             .flex()
             .items_center()
             .overflow_hidden()
-            .pl(px(8.0))
+            .pl_5()
             .child(icon)
             .child(div().flex_1().min_w_0().truncate().child(row.name.clone()));
         let description = cells.join(", ");
         let label = text::line_label(&row.name, line + 1, count);
-        let cells = cells.map(|cell| div().px_2().truncate().child(cell));
-        let line = columns(name, cells)
+        let [source, file, state] = cells;
+        let text = |cell: String| {
+            let cell = div().px_2().truncate().text_color(theme.muted).child(cell);
+            cell.into_any_element()
+        };
+        let state = match row.entry.switch {
+            Some(switch) => self.render_switch(line, &key, &label, switch, theme, cx),
+            None => text(state),
+        };
+        let line = columns(name, [text(source), text(file), state])
             .id(line)
             .debug_selector(|| format!("startup-row-{line}"))
             .role(Role::ListItem)
@@ -665,7 +699,8 @@ impl StartupPage {
             .when(selected, |line| line.aria_active_descendant())
             .h(ROW_HEIGHT)
             .when(is_off, |line| line.text_color(theme.muted))
-            .when(selected, |line| line.bg(theme.selected))
+            .relative()
+            .when(selected, |line| line.bg(theme.selected).child(mark(theme)))
             .when(!selected, |line| line.hover(|line| line.bg(theme.hover)))
             .on_a11y_action(AccessibleAction::Click, {
                 let (view, key) = (cx.weak_entity(), key.clone());
@@ -693,6 +728,67 @@ impl StartupPage {
         Some(line.into_any_element())
     }
 
+    /// Shows whether the entry is on, and changes it.
+    fn render_switch(
+        &self,
+        line: usize,
+        key: &StartupKey,
+        label: &str,
+        switch: Switch,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_on = switch == Switch::On;
+        let (track, edge, knob) = if is_on {
+            (theme.accent, theme.accent, theme.on_accent)
+        } else {
+            (gpui::transparent_black().into(), theme.muted, theme.muted)
+        };
+        let key = key.clone();
+        div()
+            .id(("startup-switch", line))
+            .debug_selector(|| format!("startup-switch-{line}"))
+            .role(Role::Switch)
+            .aria_label(label.to_owned())
+            .aria_toggled(is_on.into())
+            .h_full()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // The press has selected its line. If the release is on another one, the list has
+                // moved in between.
+                let has_moved = this.selected.as_ref() != Some(&key);
+                if matches!(event, ClickEvent::Mouse(_)) && has_moved {
+                    return;
+                }
+                // The second half of a double click would undo the first.
+                if event.click_count() < 2 {
+                    this.select(&key, window, cx);
+                    this.switch(switch.other(), cx);
+                }
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(40.0))
+                    .h(px(20.0))
+                    .p(px(3.0))
+                    .flex()
+                    .items_center()
+                    .when(is_on, |track| track.justify_end())
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(edge)
+                    .bg(track)
+                    .child(div().size(px(12.0)).rounded(px(6.0)).bg(knob)),
+            )
+            .child(text::switch(Some(switch)))
+            .into_any_element()
+    }
+
     /// What became of the last action, and which sources are missing in the list.
     fn render_messages(&self, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let strip = |id: &'static str, text: String, is_problem: bool| {
@@ -705,7 +801,8 @@ impl StartupPage {
                 .flex()
                 .items_center()
                 .gap_2()
-                .px_3()
+                .pl_5()
+                .pr_3()
                 .py_1()
                 .bg(if is_problem {
                     theme.warning
@@ -737,35 +834,6 @@ impl StartupPage {
                 .into_any_element()
         });
         unread.into_iter().chain(message).collect()
-    }
-
-    fn render_note(theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .bg(theme.panel)
-            .border_t_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(theme.muted)
-                    .child(text::STARTUP_NOTE),
-            )
-            .child(
-                button("startup-settings", text::STARTUP_SETTINGS, theme)
-                    .debug_selector(|| "startup-settings".into())
-                    .flex_none()
-                    .px_3()
-                    .border_color(theme.border)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
-                    .child(text::STARTUP_SETTINGS),
-            )
     }
 
     fn render_menu(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -847,7 +915,7 @@ impl StartupPage {
     pub fn texts(&self) -> Vec<[String; 4]> {
         let rows = self.lines.iter().map(|&row| &self.rows[row]);
         rows.map(|row| {
-            let [state, source, file] = row.cells();
+            let [source, file, state] = row.cells();
             [row.name.clone(), state, source, file]
         })
         .collect()
@@ -876,9 +944,9 @@ impl Render for StartupPage {
         {
             self.go_to_list(window, cx);
         }
-        let titles = [text::STATE, text::SOURCE, text::PROGRAM];
+        let titles = [text::SOURCE, text::PROGRAM, text::STATE];
         let header = columns(
-            div().px_2().child(text::NAME),
+            div().pl_5().child(text::NAME),
             titles.map(|title| div().px_2().child(title)),
         );
         div()
@@ -886,30 +954,45 @@ impl Render for StartupPage {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.render_toolbar(theme, cx))
+            .child(self.render_title(theme, cx))
             .child(
                 header
-                    .bg(theme.panel)
+                    .flex_none()
+                    .h(HEADER_HEIGHT)
+                    .text_size(px(12.0))
                     .border_b_1()
                     .border_color(theme.border)
                     .text_color(theme.muted),
             )
             .child(self.render_list(theme, cx))
             .children(self.render_messages(theme, cx))
-            .child(Self::render_note(theme, cx))
+            .child(self.render_selection(theme, cx))
+            .child(render_note(theme))
             .children(self.render_menu(theme, cx))
     }
 }
 
+fn render_note(theme: Theme) -> impl IntoElement {
+    div()
+        .flex_none()
+        .px_5()
+        .py_2()
+        .border_t_1()
+        .border_color(theme.border)
+        .text_size(px(12.0))
+        .text_color(theme.muted)
+        .child(text::STARTUP_NOTE)
+}
+
 /// The same widths for the header and for each line.
-fn columns<E: IntoElement>(name: impl IntoElement, [state, source, file]: [E; 3]) -> gpui::Div {
+fn columns<E: IntoElement>(name: impl IntoElement, [source, file, state]: [E; 3]) -> gpui::Div {
     div()
         .w_full()
         .flex()
         .items_center()
         .pr(SCROLLBAR_WIDTH)
-        .child(div().w(px(240.0)).flex_none().child(name))
-        .child(div().w(px(90.0)).flex_none().child(state))
-        .child(div().w(px(200.0)).flex_none().child(source))
+        .child(div().w(px(230.0)).flex_none().child(name))
+        .child(div().w(px(190.0)).flex_none().child(source))
         .child(div().flex_1().min_w_0().child(file))
+        .child(div().w(px(116.0)).flex_none().child(state))
 }
