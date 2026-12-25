@@ -1,6 +1,8 @@
 name: CI
 
-on: push
+# Only by hand, such as before a release: the free minutes of a month are few, and Windows counts double.
+# The same checks run on a real PC before each push.
+on: workflow_dispatch
 
 permissions:
   contents: read
