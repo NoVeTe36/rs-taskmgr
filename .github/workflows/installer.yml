@@ -1,17 +1,11 @@
 name: Installer
 
+# By hand, or for a release: a Windows machine there uses up the free minutes of the account.
+# Before that, installer/test.ps1 -OnThisPc tries it on a PC.
 on:
+  workflow_dispatch:
   push:
-    branches: ['**']
     tags: ['v*']
-    # A tag always runs, whatever changed.
-    paths:
-      - .cargo/**
-      - Cargo.lock
-      - .github/workflows/installer.yml
-      - installer/**
-      - crates/tm-app/build.rs
-      - crates/tm-app/res/**
 
 permissions:
   contents: read
