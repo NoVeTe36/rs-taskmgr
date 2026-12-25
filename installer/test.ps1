@@ -1,7 +1,9 @@
-﻿# Installs, updates and removes the program for real, so it is only for the build machine on GitHub.
-param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Notices)
+﻿# Installs, updates and removes the program for real, so it is meant for the build machine on GitHub.
+# With -OnThisPc, somebody has agreed to it on their own PC. Run it as an administrator there. It
+# leaves out signing, which would make the PC trust one more certificate.
+param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Notices, [switch]$OnThisPc)
 $ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This changes what is installed, and is only for GitHub.' }
+if ($env:GITHUB_ACTIONS -ne 'true' -and -not $OnThisPc) { throw 'This changes what is installed. See -OnThisPc.' }
 
 $key = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B1D94A37-7C0D-4E8B-8F26-0A6C95E3D214}_is1'
 $usual = "$env:ProgramFiles/rs-taskmgr"
@@ -56,6 +58,9 @@ function Assert-Gone($folder) {
 
 function Get-Hash($file) { (Get-FileHash $file).Hash }
 
+foreach ($there in @($key, $usual) + $links) {
+    if (Test-Path $there) { throw "$there is there already, and this would remove it" }
+}
 $newer = & "$PSScriptRoot/build.ps1" -Exe $Exe -Notices $Notices -Out $work -Version '99.0.0' | Select-Object -Last 1
 
 '--- install'
@@ -106,6 +111,8 @@ Assert 'it installs' ((Install $Setup "/DIR=`"$folder`"") -eq 0)
 Close-App (Open-App $folder)
 Assert 'it removes' ((Uninstall $folder) -eq 0)
 Assert-Gone $folder
+
+if ($OnThisPc) { Remove-Item -Recurse -Force $work; return }
 
 '--- signing, with a certificate only this machine trusts'
 $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Test only' -CertStoreLocation Cert:\CurrentUser\My
