@@ -1,6 +1,9 @@
 name: CI
 
-on: push
+# Not for every push to every branch: the free minutes of a month are few, and Windows counts double.
+on:
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

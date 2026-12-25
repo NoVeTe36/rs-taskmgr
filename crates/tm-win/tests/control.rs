@@ -42,10 +42,11 @@ fn child() {
             // Starts children as fast as it can, each of which ends by itself if the test forgets it.
             // Without a limit, a slow machine drowns in them.
             let mut children = Vec::new();
-            while children.len() < 40 {
+            for _ in 0..40 {
                 let mut child = std::process::Command::new(std::env::current_exe().unwrap());
                 child.args(["child", "--exact"]).env(ROLE, "short");
-                children.push(child.stdout(std::process::Stdio::null()).spawn().unwrap());
+                // Fails for a child that the test ends while Windows is still starting it.
+                children.extend(child.stdout(std::process::Stdio::null()).spawn());
             }
             std::thread::sleep(Duration::from_secs(20));
         }
