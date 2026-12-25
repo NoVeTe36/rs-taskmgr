@@ -12,6 +12,9 @@ pub struct ProcessKey {
     pub created: u64,
 }
 
+/// The [`RawProcess::session`] of the services.
+pub(crate) const SERVICES: u32 = 0;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawProcess {
     pub key: ProcessKey,
@@ -19,6 +22,8 @@ pub struct RawProcess {
     pub parent_pid: u32,
     pub name: Arc<OsStr>,
     pub image_path: Option<Arc<OsStr>>,
+    /// The sign-in that it belongs to. 0 is that of the services, where nobody signs in.
+    pub session: u32,
     pub cpu_time: u64,
     pub working_set: u64,
     pub private_bytes: u64,

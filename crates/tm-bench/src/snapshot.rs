@@ -170,6 +170,7 @@ mod tests {
             parent: None,
             name: OsStr::new(name).into(),
             image_path: None,
+            is_service: false,
             folded: Folded::new(OsStr::new(name), None).into(),
             cpu_percent: cpu,
             working_set: 3 << 20,

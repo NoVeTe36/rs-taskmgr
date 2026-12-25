@@ -92,6 +92,7 @@ mod tests {
                     parent_pid,
                     name: OsStr::new(name).into(),
                     image_path: None,
+                    session: 1,
                     cpu_time: 0,
                     working_set: 0,
                     private_bytes: 0,

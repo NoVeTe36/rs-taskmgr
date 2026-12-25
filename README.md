@@ -11,7 +11,8 @@ sorting, colours for what uses most, and the path and command line of the select
 tree after a question. It opens with the rights of the user and asks for no more. When Windows refuses
 an action, or at the bottom of the left column at any time, it offers to open again as administrator: Windows
 asks once, the new window comes up on the same page and takes the place of the old one, and from then on nothing
-asks again until it is closed. The refused action is not repeated by itself.
+asks again until it is closed. The refused action is not repeated by itself. It never stops several background
+services at once, such as every `svchost.exe`; for a single one it warns first, and Enter then cancels.
 
 A second page shows the machine: processors, memory, each disk, the network and each graphics adapter,
 with their last minute. How often the numbers are read is chosen there.

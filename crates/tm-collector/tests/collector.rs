@@ -40,6 +40,7 @@ impl<F: FnMut(u32) -> Result<(), SourceError> + Send> SystemSource for FakeSourc
                 parent_pid: 0,
                 name: OsStr::new("a.exe").into(),
                 image_path: None,
+                session: 1,
                 cpu_time: 0,
                 working_set: 0,
                 private_bytes: 0,

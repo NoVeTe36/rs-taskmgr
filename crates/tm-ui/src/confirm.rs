@@ -47,15 +47,22 @@ impl TaskManager {
         if action.state != State::Asking {
             return None;
         }
-        let (question, cost) = text::question(action.verb, &action.name, action.keys.len());
+        let (question, cost) = text::question(action);
+        let is_risky = action.services > 0;
         let verb = text::verb(action.verb);
         let answer = |button: Stateful<Div>, name: &'static str, focus: &FocusHandle| {
             button.track_focus(focus).px_4().py_1().child(name)
         };
-        let yes = main_button("yes", verb, theme).debug_selector(|| "yes".into());
-        let no = button("no", text::CANCEL, theme)
-            .debug_selector(|| "no".into())
-            .border_color(theme.border);
+        // The coloured button is the one that Enter presses.
+        let (yes, no) = if is_risky {
+            let yes = button("yes", verb, theme).border_color(theme.border);
+            (yes, main_button("no", text::CANCEL, theme))
+        } else {
+            let no = button("no", text::CANCEL, theme).border_color(theme.border);
+            (main_button("yes", verb, theme), no)
+        };
+        let yes = yes.debug_selector(|| "yes".into());
+        let no = no.debug_selector(|| "no".into());
         let panel = div()
             .id("question")
             .debug_selector(|| "question".into())

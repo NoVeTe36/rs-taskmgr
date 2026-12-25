@@ -170,9 +170,13 @@ pub fn priority(priority: Priority) -> &'static str {
 
 /// The question before an action, and what it costs.
 #[must_use]
-pub fn question(verb_asked: Verb, name: &str, count: usize) -> (String, &'static str) {
+pub fn question(action: &Action) -> (String, &'static str) {
+    let (verb_asked, name, count) = (action.verb, &action.name, action.keys.len());
     let question = format!("{} {name}, {}?", verb(verb_asked), processes(count));
     let cost = match verb_asked {
+        _ if action.services > 0 => {
+            "Trong đó có dịch vụ chạy nền của Windows hoặc của app khác. Dừng nó có thể làm mất mạng, mất tiếng hoặc buộc bạn khởi động lại máy."
+        }
         Verb::Suspend => "App sẽ đứng im cho đến khi bạn chọn Chạy tiếp.",
         Verb::EndTree => {
             "Mọi tiến trình do nó mở ra cũng bị dừng. Dữ liệu chưa lưu sẽ mất, không lấy lại được."
@@ -205,6 +209,10 @@ pub fn action(action: &Action) -> Option<String> {
                 verb_name.to_lowercase()
             )
         }
+        State::ManyServices => format!(
+            "Chưa làm gì. {name} có {} dịch vụ chạy nền, dừng cùng lúc có thể làm Windows ngừng hoạt động. Nếu thật sự cần, hãy chọn từng tiến trình.",
+            action.services
+        ),
         State::Broken => format!("{verb_name} {name}: không làm được vì app gặp lỗi."),
         State::Failed(left) => {
             let shown = left

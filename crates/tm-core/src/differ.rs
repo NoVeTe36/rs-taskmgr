@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::folded::Folded;
-use crate::sample::{ProcessKey, RawAdapter, RawCore, RawDisk, RawGpu, RawProcess, RawSample};
+use crate::sample::{
+    ProcessKey, RawAdapter, RawCore, RawDisk, RawGpu, RawProcess, RawSample, SERVICES,
+};
 use crate::snapshot::{
     Change, DiskRate, DiskRow, GpuLoad, NetworkRate, ProcessRow, Snapshot, SystemRow,
 };
@@ -136,6 +138,7 @@ fn process_row(
         parent: None,
         name: now.name.clone(),
         image_path: now.image_path.clone(),
+        is_service: now.session == SERVICES,
         folded,
         cpu_percent: compared.filter(|_| has_load).map(|(before, elapsed)| {
             let available = elapsed.as_nanos() as u64 / 100 * cores as u64;
@@ -246,6 +249,7 @@ mod tests {
             parent_pid: 0,
             name: OsStr::new("a.exe").into(),
             image_path: None,
+            session: 1,
             cpu_time: 0,
             working_set: 0,
             private_bytes: 0,

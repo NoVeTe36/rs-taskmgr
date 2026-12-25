@@ -23,6 +23,8 @@ Phần máy không tự thử được, khoảng 20 phút. Ghi "đạt" hoặc �
      tên và số tiến trình. Đồng ý thì cả app biến mất.
    - Chuột phải vào Calculator, thử Tạm dừng, Chạy tiếp, Mức ưu tiên và Mở vị trí file. Trong danh sách,
      phím menu cũng mở được đúng menu đó.
+   - Chọn dòng của cả nhóm svchost.exe, bấm Delete rồi Shift+Delete: lần nào app cũng chỉ báo chưa làm gì. Đừng
+     thử với một svchost.exe riêng lẻ.
 8. **Quyền quản trị.** Mở app như thường: Windows không hỏi gì. Mở Notepad bằng "Run as administrator", thử
    buộc dừng nó. App báo cần quyền và đưa nút có khiên "Mở lại với quyền Administrator".
    - Bấm nút, rồi bấm No ở hộp của Windows: app báo đã hủy và chạy tiếp, không có gì bị dừng.
