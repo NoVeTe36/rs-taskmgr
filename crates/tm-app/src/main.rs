@@ -4,7 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]
-mod elevated;
+mod first_page;
 #[cfg(all(windows, feature = "measure"))]
 mod measure;
 
@@ -14,12 +14,6 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     #[cfg(feature = "measure")]
     tm_ui::reached("main");
-    if let Some(code) = elevated::run(
-        &tm_win::WindowsControl::new(),
-        &tm_win::WindowsStartup::new(),
-    ) {
-        return code;
-    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -36,7 +30,7 @@ fn main() -> ExitCode {
 fn run() -> anyhow::Result<()> {
     use std::sync::Arc;
 
-    use tm_ui::{Platform, Services};
+    use tm_ui::{Page, Platform, Services};
     use tm_win::{WindowsControl, WindowsDetails, WindowsIcons, WindowsSource, WindowsStartup};
 
     let is_elevated = tm_win::is_elevated();
@@ -44,7 +38,10 @@ fn run() -> anyhow::Result<()> {
         // Without it, the window still shows why an action was refused.
         let _ = tm_win::reach_system_processes();
     }
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let first_page = first_page::from_arguments(&arguments);
     let services = Services {
+        first_page: first_page.unwrap_or(Page::Processes),
         open_source: Box::new(|| Ok(Box::new(WindowsSource::new()?))),
         open_icons: Box::new(|| Some(Box::new(WindowsIcons::new()?))),
         platform: Platform {
@@ -53,12 +50,16 @@ fn run() -> anyhow::Result<()> {
             locate: Arc::new(tm_win::show_in_folder),
             startup: Arc::new(WindowsStartup::new()),
             open_startup_settings: Arc::new(tm_win::open_startup_settings),
-            elevation: (!is_elevated).then(|| Arc::new(elevated::Relaunch) as _),
+            elevate: (!is_elevated).then(|| {
+                Arc::new(|page| tm_win::run_elevated(&first_page::to_arguments(page))) as _
+            }),
         },
         has_mica: tm_win::has_mica(),
     };
     #[cfg(feature = "measure")]
-    if let Some(options) = measure::Options::from_args()? {
+    if first_page.is_none()
+        && let Some(options) = measure::Options::from_args()?
+    {
         return options.run(services);
     }
     tm_ui::run(services)?;

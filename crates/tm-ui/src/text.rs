@@ -3,7 +3,7 @@
 use tm_collector::{ControlError, DetailsError, ElevateError, Priority, SourceError, StartupError};
 use tm_core::{Column, StartupSource, Switch};
 
-use crate::actions::{Action, State, Verb};
+use crate::actions::{Action, Restart, State, Verb};
 use crate::app::Page;
 use crate::startup::Refusal;
 use crate::table::Layout;
@@ -134,8 +134,10 @@ pub fn line_label(name: &str, position: usize, count: usize) -> String {
 }
 
 pub const FORCE: &str = "Buộc dừng";
-pub const ELEVATE: &str = "Làm với quyền Administrator";
 pub const RESTART_ELEVATED: &str = "Mở lại với quyền Administrator";
+/// [`RESTART_ELEVATED`], where there is little room.
+pub const RIGHTS: &str = "Lấy quyền Administrator";
+pub const IS_ELEVATED: &str = "Có quyền Administrator";
 pub const DISMISS: &str = "Đóng thông báo";
 pub const CANCEL: &str = "Hủy";
 pub const LOCATE: &str = "Mở vị trí file";
@@ -197,12 +199,6 @@ pub fn action(action: &Action) -> Option<String> {
         State::StillOpen => format!("{name} chưa thoát, còn {}.", processes(count)),
         State::Done if action.verb == Verb::Close => format!("{name} đã đóng."),
         State::Done => format!("{verb_name} {name}: xong."),
-        State::Elevating => format!("{verb_name} {name}: đang chờ bạn trả lời Windows…"),
-        State::Cancelled => "Đã hủy.".into(),
-        State::NotElevated(error) => not_elevated(error),
-        State::StillRefused => {
-            format!("{verb_name} {name}: có quyền Administrator vẫn chưa xong với mọi tiến trình.")
-        }
         State::Refused => {
             format!(
                 "Không {} được chính app này hoặc nhân Windows.",
@@ -244,12 +240,21 @@ pub fn refusal(error: &ControlError) -> String {
     }
 }
 
-fn not_elevated(error: &ElevateError) -> String {
-    match error {
-        ElevateError::Cancelled => "Đã hủy.".into(),
-        ElevateError::Windows { call, code } => {
-            format!("Không xin được quyền Administrator ({call}, mã 0x{code:08X}).")
+#[must_use]
+pub fn restart(restart: &Restart) -> String {
+    match restart {
+        Restart::Asking => {
+            "Đang chờ bạn trả lời Windows. Đồng ý thì app mở lại ở trang này.".into()
         }
+        Restart::Cancelled => "Đã hủy, app vẫn chạy như cũ.".into(),
+        Restart::Failed(error) => {
+            let reason = match error {
+                ElevateError::Cancelled => String::new(),
+                ElevateError::Windows { call, code } => format!(" ({call}, mã 0x{code:08X})"),
+            };
+            format!("Không xin được quyền Administrator{reason}.")
+        }
+        Restart::Broken => "Không mở lại được vì app gặp lỗi.".into(),
     }
 }
 
@@ -314,13 +319,8 @@ pub fn remote(path: &str) -> String {
 }
 
 #[must_use]
-pub fn switching(name: &str, to: Switch, is_elevated: bool) -> String {
-    let what = if is_elevated {
-        "đang chờ bạn trả lời Windows…"
-    } else {
-        "đang làm…"
-    };
-    format!("{} {name}: {what}", switch(Some(to)))
+pub fn switching(name: &str, to: Switch) -> String {
+    format!("{} {name}: đang làm…", switch(Some(to)))
 }
 
 #[must_use]
@@ -335,7 +335,6 @@ pub fn switched(name: &str, to: Switch) -> String {
 #[must_use]
 pub fn not_switched(name: &str, refusal: &Refusal) -> String {
     match refusal {
-        Refusal::Elevate(error) => not_elevated(error),
         Refusal::Broken => format!("Không đổi được {name} vì app gặp lỗi."),
         Refusal::Startup(error) => match error {
             StartupError::Already => {

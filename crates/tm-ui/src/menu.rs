@@ -110,7 +110,7 @@ impl TaskManager {
         if subject.path.is_some() {
             entries.push(Entry::Act(Verb::Locate));
         }
-        if self.elevation.is_some() {
+        if self.elevate.is_some() {
             entries.push(Entry::RestartElevated);
         }
         let reading = self.read_priority(&subject.target, cx);

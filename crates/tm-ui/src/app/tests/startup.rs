@@ -4,7 +4,6 @@ use tm_collector::{StartupEntry, StartupFile, StartupList, StartupStore};
 use tm_core::StartupSource;
 
 use super::*;
-use crate::startup::Command;
 
 /// Keeps a list as Windows would, without touching Windows.
 #[derive(Default)]
@@ -14,10 +13,8 @@ pub struct FakeStartup {
     /// While a test holds this lock, only reading hangs.
     slow_read: Mutex<()>,
     reads: AtomicU32,
-    calls: Mutex<Vec<(&'static str, StartupKey, Switch)>>,
+    calls: Mutex<Vec<(StartupKey, Switch)>>,
     refusal: Mutex<Option<StartupError>>,
-    /// What the user answers to Windows.
-    answer: Mutex<Option<ElevateError>>,
     settings_opened: AtomicU32,
 }
 
@@ -30,13 +27,8 @@ impl FakeStartup {
         })
     }
 
-    fn switch(
-        &self,
-        who: &'static str,
-        key: &StartupKey,
-        switch: Switch,
-    ) -> Result<(), StartupError> {
-        self.calls.lock().unwrap().push((who, key.clone(), switch));
+    fn switch(&self, key: &StartupKey, switch: Switch) -> Result<(), StartupError> {
+        self.calls.lock().unwrap().push((key.clone(), switch));
         let mut list = self.list.lock().unwrap();
         if let Some(refusal) = self.refusal.lock().unwrap().clone() {
             return Err(refusal);
@@ -46,10 +38,10 @@ impl FakeStartup {
         Ok(())
     }
 
-    fn calls(&self) -> Vec<(&'static str, String, Switch)> {
+    fn calls(&self) -> Vec<(String, Switch)> {
         let calls = self.calls.lock().unwrap();
         let name = |key: &StartupKey| key.name.to_string_lossy().into_owned();
-        let calls = calls.iter().map(|(who, key, to)| (*who, name(key), *to));
+        let calls = calls.iter().map(|(key, to)| (name(key), *to));
         calls.collect()
     }
 
@@ -67,28 +59,7 @@ impl StartupStore for FakeStartup {
     }
 
     fn set(&self, key: &StartupKey, switch: Switch) -> Result<(), StartupError> {
-        self.switch("app", key, switch)
-    }
-}
-
-impl Elevation for FakeStartup {
-    fn act(&self, _: Verb, _: &[ProcessKey]) -> Result<Answer, ElevateError> {
-        unreachable!("not about startup apps")
-    }
-
-    fn switch_startup(
-        &self,
-        key: &StartupKey,
-        switch: Switch,
-    ) -> Result<Result<(), StartupError>, ElevateError> {
-        if let Some(error) = self.answer.lock().unwrap().clone() {
-            return Err(error);
-        }
-        Ok(self.switch("administrator", key, switch))
-    }
-
-    fn restart(&self) -> Result<(), ElevateError> {
-        unreachable!("not about startup apps")
+        self.switch(key, switch)
     }
 }
 
@@ -221,7 +192,7 @@ fn space_turns_off_and_on(cx: &mut TestAppContext) {
     test.cx.simulate_keystrokes("space");
     test.wait_for_change(3);
     assert_eq!(test.page(StartupPage::texts)[1][1], "Bật");
-    let beta = |to| ("app", "beta".into(), to);
+    let beta = |to| ("beta".into(), to);
     assert_eq!(test.startup.calls(), [beta(Switch::Off), beta(Switch::On)]);
 }
 
@@ -242,29 +213,34 @@ fn held_key_switches_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn shared_entry_asks_windows_once(cx: &mut TestAppContext) {
+fn shared_entry_needs_the_app_with_rights(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
     test.open_startup(entries());
+    *test.startup.refusal.lock().unwrap() = Some(StartupError::NeedsAdministrator);
     test.click("startup-row-0");
-    let name = test.page(|page| page.name_of(Command::Switch(Switch::On)));
-    assert_eq!(name, "🛡 Bật");
     test.click("startup-toggle");
     test.wait_for_change(2);
-    let expected = [("administrator", "Alpha".into(), Switch::On)];
-    assert_eq!(test.startup.calls(), expected);
-    assert_eq!(test.page(StartupPage::texts)[0][1], "Bật");
+    assert_eq!(test.page(StartupPage::texts)[0][1], "Tắt");
+    let (message, is_problem) = test.message().unwrap();
+    assert!(message.contains("quyền Administrator"), "{message}");
+    assert!(is_problem);
+    assert_eq!(test.windows.asked(), [], "only on request");
+    test.click("startup-elevate");
+    let windows = test.windows.clone();
+    test.wait_until(|_| !windows.asked().is_empty());
+    assert_eq!(windows.asked(), [Page::Startup]);
 }
 
 #[gpui::test]
-fn no_to_windows_changes_nothing(cx: &mut TestAppContext) {
+fn other_refusals_offer_no_rights(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
     test.open_startup(entries());
-    *test.startup.answer.lock().unwrap() = Some(ElevateError::Cancelled);
-    test.click("startup-row-0");
+    *test.startup.refusal.lock().unwrap() = Some(StartupError::NotKept);
+    test.click("startup-row-1");
     test.click("startup-toggle");
     test.wait_for_change(2);
-    assert_eq!(test.startup.calls(), []);
-    assert_eq!(test.message(), Some(("Đã hủy.".into(), false)));
+    assert!(test.cx.debug_bounds("startup-message").is_some());
+    assert!(test.cx.debug_bounds("startup-elevate").is_none());
 }
 
 #[gpui::test]
@@ -370,7 +346,7 @@ fn menu_acts_on_its_line(cx: &mut TestAppContext) {
     assert_eq!(*test.located.lock().unwrap(), [r"C:\beta.exe"]);
     test.cx.simulate_keystrokes("shift-f10 up up enter");
     test.wait_for_change(2);
-    let expected = [("app", "beta".into(), Switch::Off)];
+    let expected = [("beta".into(), Switch::Off)];
     assert_eq!(test.startup.calls(), expected);
 }
 
@@ -465,7 +441,7 @@ fn open_menu_does_what_it_says(cx: &mut TestAppContext) {
     test.wait_for_page(|page| page.texts()[1][1] == "Tắt");
     test.cx.simulate_keystrokes("down enter");
     test.wait_for_page(StartupPage::is_quiet);
-    let expected = [("app", "beta".into(), Switch::Off)];
+    let expected = [("beta".into(), Switch::Off)];
     assert_eq!(test.startup.calls(), expected);
 }
 
@@ -541,7 +517,7 @@ fn switch_in_the_line_changes_its_entry(cx: &mut TestAppContext) {
     assert!(test.cx.debug_bounds("startup-switch-2").is_none());
     test.click("startup-switch-1");
     test.wait_for_change(2);
-    let expected = [("app", "beta".into(), Switch::Off)];
+    let expected = [("beta".into(), Switch::Off)];
     assert_eq!(test.startup.calls(), expected);
     assert_eq!(test.page(StartupPage::texts)[1][1], "Tắt");
     assert_eq!(test.page(StartupPage::selected_line), Some(1));

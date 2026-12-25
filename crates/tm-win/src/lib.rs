@@ -44,7 +44,7 @@ pub use control::WindowsControl;
 #[cfg(windows)]
 pub use details::WindowsDetails;
 #[cfg(windows)]
-pub use elevate::{is_elevated, parent_id, reach_system_processes, run_elevated};
+pub use elevate::{is_elevated, reach_system_processes, run_elevated};
 #[cfg(windows)]
 pub use explorer::{open_startup_settings, show_in_folder};
 #[cfg(windows)]

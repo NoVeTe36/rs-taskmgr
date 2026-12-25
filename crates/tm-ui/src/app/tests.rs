@@ -15,7 +15,7 @@ use tm_core::{
 };
 
 use super::*;
-use crate::actions::{Answer, State, Verb};
+use crate::actions::State;
 use crate::table::{Item, Layout};
 
 mod look;
@@ -225,6 +225,38 @@ impl IconSource for FakeIcons {
     }
 }
 
+/// Stands for Windows' question about administrator rights.
+struct FakeWindows {
+    /// While a test holds this lock, the user has not answered.
+    answer: Mutex<Result<(), ElevateError>>,
+    asked: Mutex<Vec<Page>>,
+}
+
+impl Default for FakeWindows {
+    fn default() -> Self {
+        Self {
+            answer: Mutex::new(Ok(())),
+            asked: Mutex::default(),
+        }
+    }
+}
+
+impl FakeWindows {
+    fn elevate(self: &Arc<Self>) -> Elevate {
+        let this = self.clone();
+        Arc::new(move |page| {
+            let answer = this.answer.lock().unwrap().clone();
+            this.asked.lock().unwrap().push(page);
+            answer
+        })
+    }
+
+    /// The pages of the windows that it was asked for.
+    fn asked(&self) -> Vec<Page> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
 struct Test<'a> {
     world: World,
     details: Arc<FakeDetails>,
@@ -232,6 +264,7 @@ struct Test<'a> {
     icons_asked: Arc<Mutex<Vec<String>>>,
     icons_hang: Arc<Mutex<()>>,
     startup: Arc<startup::FakeStartup>,
+    windows: Arc<FakeWindows>,
     /// Files that were shown in their folder.
     located: Arc<Mutex<Vec<String>>>,
     /// GPUI's test scheduler panics when another thread wakes it. So the wakes of the collector
@@ -273,18 +306,17 @@ impl<'a> Test<'a> {
             wakes: received,
         };
         let startup = Arc::new(startup::FakeStartup::default());
+        let windows = Arc::new(FakeWindows::default());
         let platform = Platform {
             details: known,
             control: controlling,
             locate,
             startup: startup.clone(),
             open_startup_settings: startup.open_settings(),
-            elevation: Some(startup.clone()),
+            elevate: Some(windows.elevate()),
         };
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut view = TaskManager::new(feed, icons, platform, window, cx);
-            // The tests of the table say themselves when there is one.
-            view.elevation = None;
             view.table.set_layout(Layout::Flat);
             view.table.sort_by(Column::WorkingSet);
             view
@@ -296,6 +328,7 @@ impl<'a> Test<'a> {
             icons_asked,
             icons_hang,
             startup,
+            windows,
             located,
             wakes,
             passed_on,
@@ -1190,108 +1223,123 @@ fn process_that_ended_meanwhile_is_no_problem(cx: &mut TestAppContext) {
     test.wait_until(|view| state(view) == Some(&State::Done));
 }
 
-/// Stands for Windows' question and the elevated run.
-struct FakeElevation {
-    answer: Result<Answer, ElevateError>,
-    asked: Mutex<Vec<(Verb, Vec<u32>)>>,
-}
-
-impl Elevation for FakeElevation {
-    fn act(&self, verb: Verb, keys: &[ProcessKey]) -> Result<Answer, ElevateError> {
-        let pids = keys.iter().map(|key| key.pid).collect();
-        self.asked.lock().unwrap().push((verb, pids));
-        self.answer.clone()
-    }
-
-    fn switch_startup(
-        &self,
-        _: &StartupKey,
-        _: Switch,
-    ) -> Result<Result<(), StartupError>, ElevateError> {
-        unreachable!("not about a process")
-    }
-
-    fn restart(&self) -> Result<(), ElevateError> {
-        self.answer.clone().map(drop)
-    }
-}
-
-/// Ends an app of which Windows protects one process, then presses the button with the shield.
-fn elevate(test: &mut Test, answers: Result<Answer, ElevateError>) -> Arc<FakeElevation> {
-    let elevation = Arc::new(FakeElevation {
-        answer: answers,
-        asked: Mutex::default(),
-    });
-    let given = elevation.clone();
-    test.view
-        .update(test.cx, |view, _| view.elevation = Some(given));
-    apps(test);
-    let refusals = [
-        (2, ControlError::NeedsAdministrator),
-        (3, ControlError::Critical),
-    ];
-    test.control.refusals.lock().unwrap().extend(refusals);
+/// Refuses to end the largest process, as Windows does without administrator rights.
+fn refuse_first(test: &mut Test) {
+    let refusal = (1, ControlError::NeedsAdministrator);
+    test.control.refusals.lock().unwrap().extend([refusal]);
     test.click("row-0");
     test.cx.simulate_keystrokes("shift-delete");
     answer(test, "enter");
     test.wait_until(|view| matches!(state(view), Some(State::Failed(_))));
-    assert!(
-        elevation.asked.lock().unwrap().is_empty(),
-        "only on request"
-    );
-    test.click("elevate");
-    elevation
 }
 
 #[gpui::test]
-fn shield_acts_only_on_what_needs_it(cx: &mut TestAppContext) {
+fn refused_action_offers_the_whole_app_with_rights(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
-    let elevation = elevate(&mut test, Ok(Answer::Done));
-    // The other one is still there, and nobody may think that all went well.
-    let critical = Left {
-        key: item_key(3),
-        error: ControlError::Critical,
-    };
-    let failed = State::Failed(vec![critical]);
-    test.wait_until(|view| state(view) == Some(&failed));
-    assert_eq!(*elevation.asked.lock().unwrap(), [(Verb::End, vec![2])]);
-    // The keys of the list work again.
-    test.cx.simulate_keystrokes("down");
-    assert_ne!(test.selected(), None);
-    assert!(test.view.update_in(test.cx, |view, window, _| {
-        view.list_focus.is_focused(window)
-    }));
+    refuse_first(&mut test);
+    assert_eq!(test.windows.asked(), [], "only on request");
+    test.click("elevate");
+    let windows = test.windows.clone();
+    test.wait_until(|_| !windows.asked().is_empty());
+    assert_eq!(windows.asked(), [Page::Processes]);
+    assert_eq!(test.control.calls(), [("terminate", 1)]);
+}
+
+#[gpui::test]
+fn shield_opens_the_page_that_is_shown(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.click("page-Performance");
+    test.click("restart-elevated");
+    let windows = test.windows.clone();
+    test.wait_until(|_| !windows.asked().is_empty());
+    assert_eq!(windows.asked(), [Page::Performance]);
+}
+
+#[gpui::test]
+fn menu_leads_to_the_rights_too(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    right_click(&mut test, "row-0");
+    choose(&mut test, "Mở lại với quyền Administrator");
+    let windows = test.windows.clone();
+    test.wait_until(|_| !windows.asked().is_empty());
+    assert_eq!(windows.asked(), [Page::Processes]);
+}
+
+#[gpui::test]
+fn windows_asks_once_however_often_the_shield_is_pressed(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    let windows = test.windows.clone();
+    let hanging = windows.answer.lock().unwrap();
+    test.click("restart-elevated");
+    test.click("restart-elevated");
+    assert!(test.cx.debug_bounds("restart").is_some());
+    // The window goes on in the meantime.
+    test.click("page-Startup");
+    assert!(test.cx.debug_bounds("restart").is_some());
+    drop(hanging);
+    test.wait_until(|_| !windows.asked().is_empty());
+    thread::sleep(QUIET);
+    assert_eq!(windows.asked(), [Page::Processes]);
 }
 
 #[gpui::test]
 fn saying_no_to_windows_changes_nothing(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
-    elevate(&mut test, Err(ElevateError::Cancelled));
-    test.wait_until(|view| state(view) == Some(&State::Cancelled));
-    let calls = test.control.calls().len();
+    *test.windows.answer.lock().unwrap() = Err(ElevateError::Cancelled);
+    refuse_first(&mut test);
+    test.click("elevate");
+    test.wait_until(|view| view.restart == Some(Restart::Cancelled));
     pass(&mut test, Duration::from_secs(4));
-    assert!(test.cx.debug_bounds("action").is_none());
-    assert_eq!(test.control.calls().len(), calls);
+    assert!(test.cx.debug_bounds("restart").is_none());
+    // Still says what is left, and offers it again.
+    assert!(test.cx.debug_bounds("elevate").is_some());
+    assert_eq!(test.control.calls(), [("terminate", 1)]);
 }
 
 #[gpui::test]
-fn says_when_even_an_administrator_cannot(cx: &mut TestAppContext) {
+fn rights_that_cannot_be_had_are_told_on_every_page(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
-    elevate(&mut test, Ok(Answer::SomeLeft));
-    test.wait_until(|view| state(view) == Some(&State::StillRefused));
+    let error = ElevateError::Windows {
+        call: "ShellExecuteExW",
+        code: 5,
+    };
+    *test.windows.answer.lock().unwrap() = Err(error.clone());
+    test.click("page-Performance");
+    test.click("restart-elevated");
+    let failed = Restart::Failed(error);
+    test.wait_until(|view| view.restart.as_ref() == Some(&failed));
+    for page in ["page-Performance", "page-Startup", "page-Processes"] {
+        test.click(page);
+        assert!(test.cx.debug_bounds("restart").is_some(), "{page}");
+    }
+    test.click("restart-dismiss");
+    assert!(test.cx.debug_bounds("restart").is_none());
+    assert!(is_focused(&mut test, |view, _| view.list_focus.clone()));
+}
+
+#[gpui::test]
+fn window_with_rights_says_so_and_offers_none(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    assert!(test.cx.debug_bounds("is-elevated").is_none());
+    test.view.update(test.cx, |view, cx| {
+        view.elevate = None;
+        cx.notify();
+    });
+    refuse_first(&mut test);
     assert!(test.cx.debug_bounds("elevate").is_none());
+    assert!(test.cx.debug_bounds("restart-elevated").is_none());
+    assert!(test.cx.debug_bounds("is-elevated").is_some());
 }
 
 #[gpui::test]
 fn no_shield_without_a_use(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
-    let refusal = (1, ControlError::NeedsAdministrator);
+    let refusal = (1, ControlError::Protected);
     test.control.refusals.lock().unwrap().extend([refusal]);
     test.click("row-0");
     test.cx.simulate_keystrokes("shift-delete");
     answer(&mut test, "enter");
     test.wait_until(|view| matches!(state(view), Some(State::Failed(_))));
-    // As in a program that already has the rights.
     assert!(test.cx.debug_bounds("elevate").is_none());
 }
 
@@ -1355,31 +1403,6 @@ fn slow_icons_do_not_stop_the_table(cx: &mut TestAppContext) {
     assert_eq!(edges(&mut test), before);
     let shown = test.view.update(test.cx, |view, _| icons(view));
     assert_eq!(shown, 3);
-}
-
-#[gpui::test]
-fn no_window_behind_the_shield_asks_to_end(cx: &mut TestAppContext) {
-    let mut test = Test::new(three(), cx);
-    let elevation = Arc::new(FakeElevation {
-        answer: Ok(Answer::NoWindow),
-        asked: Mutex::default(),
-    });
-    let given = elevation.clone();
-    test.view
-        .update(test.cx, |view, _| view.elevation = Some(given));
-    let refusal = (1, ControlError::NeedsAdministrator);
-    test.control.refusals.lock().unwrap().extend([refusal]);
-    test.click("row-0");
-    test.cx.simulate_keystrokes("delete");
-    test.wait_until(|view| matches!(state(view), Some(State::Failed(_))));
-    test.click("elevate");
-    test.wait_until(|view| state(view) == Some(&State::Asking));
-    answer(&mut test, "enter");
-    // Straight with the rights: without them it was refused already.
-    test.wait_until(|_| elevation.asked.lock().unwrap().len() == 2);
-    let asked = elevation.asked.lock().unwrap().clone();
-    assert_eq!(asked, [(Verb::Close, vec![1]), (Verb::End, vec![1])]);
-    assert_eq!(test.control.calls(), [("close", 1)]);
 }
 
 #[gpui::test]

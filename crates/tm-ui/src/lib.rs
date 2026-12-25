@@ -46,9 +46,9 @@ mod text;
 mod theme;
 
 #[cfg(windows)]
-pub use actions::{Answer, Elevation, Locate, MOST_ELEVATED, Verb};
+pub use actions::{Elevate, Locate};
 #[cfg(windows)]
-pub use app::{Platform, Services, UiError, run};
+pub use app::{Page, Platform, Services, UiError, run};
 #[cfg(all(windows, feature = "measure"))]
 pub use measure::{Measured, reached, run_measured};
 #[cfg(windows)]
