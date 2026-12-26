@@ -2,9 +2,17 @@
 
 A native task manager for Windows 11, written in Rust.
 
-- It opens no network connection of its own and has no telemetry or automatic update.
-- It runs with the rights of the signed-in user, and as administrator only when asked to.
-- Third-party crates are locked in `Cargo.lock` and checked by `cargo deny check` (`deny.toml`).
+*Trình quản lý tác vụ cho Windows 11, viết bằng Rust, giao diện tiếng Việt. Không quảng cáo, không gửi dữ liệu đi
+đâu, chỉ xin quyền Administrator khi bạn bấm.*
+
+- Processes as apps, as a tree or as a flat list; end, suspend, resume, change the priority.
+- Processors, memory, disks, network and graphics adapters, with their last minute.
+- Apps that start with Windows, to turn on and off.
+- The words in the window are Vietnamese only, for now.
+
+This is an early version, 0.1.0, made by one person. There is no download yet: [build it](#build).
+
+## What it does today
 
 Everything is in one window. At the top, a tile for each part of the machine shows its last minute:
 processors, memory, disks, network and graphics adapters. Below is the list of the processes, and at the
@@ -27,15 +35,46 @@ folders, of this user and of everyone. It turns them on and off the way Windows 
 needs the window with administrator rights. Apps from Microsoft Store and scheduled tasks are
 not in the list.
 
-```
-cargo run --release -p tm-app
-```
-
 Ctrl+F goes to the filter, Esc empties it and then goes back to the list. Tab reaches every button. In
 the list, the arrow keys, Page Up, Page Down, Home and End move the selection, Left and Right close
 and open a line. Delete asks the selected program to close, Shift+Delete ends it at
 once, and the menu key or a right click shows every action. Among the startup apps, Space turns
 the selected one on or off, and F5 reads the list again.
+
+## Security and privacy
+
+- It opens no network connection of its own, and has no telemetry and no automatic update. No HTTP library may
+  enter the build; `deny.toml` forbids the common ones.
+- It starts with the rights of the signed-in user. For more, it asks Windows to start it once more, and only when you
+  press the button for it. With those rights it also turns on the privilege that lets it reach services, as
+  Windows' own Task Manager does. Copies that anybody can overwrite should not get them: the setup program
+  installs in Program Files for that reason.
+- What it reads stays in its memory. It writes no log and no settings file.
+- It refuses to end or suspend processes that Windows cannot do without.
+- `unsafe` is only in `tm-win`, apart from the measuring tool and tests, and each use says why it is sound.
+- Every dependency is locked in `Cargo.lock`, comes from crates.io, and is checked for known weaknesses and for its
+  license with `cargo deny check`. There are still several hundred of them, mostly through GPUI.
+
+Not covered: programs that already run as administrator can do anything to this one. The setup program is not signed yet.
+How to report a weakness: [SECURITY.md](SECURITY.md).
+
+## Build
+
+Windows 11, [Rust](https://rustup.rs) and the C++ build tools of Visual Studio with a Windows SDK:
+
+```
+cargo build --locked --release -p tm-app
+target/release/rs-taskmgr.exe
+```
+
+## Speed
+
+On a laptop with a Core i5 of the 11th generation and a 144 Hz screen, the window takes about 22 MB of memory
+and, at a pace of 1 second, about 0.2 % of the machine's processor time. Three goals are missed: the start, the
+processor time while minimised, and the number of handles after 10 minutes. All numbers, and how to measure them
+yourself: [docs/performance.md](docs/performance.md).
+
+## Crates
 
 | Crate | What it does |
 |---|---|
@@ -88,5 +127,3 @@ Copyright 2026 Nguyen Viet Tung. Licensed under the [Apache License 2.0](LICENSE
   [Inno Setup License](https://github.com/jrsoftware/issrc/blob/main/license.txt).
 - The skills in `.claude/skills/` come from [BeautifulRust](https://github.com/morganlinton/BeautifulRust),
   copyright Morgan Linton, MIT. Each folder has its license.
-
-Weaknesses are reported as [SECURITY.md](SECURITY.md) says.
