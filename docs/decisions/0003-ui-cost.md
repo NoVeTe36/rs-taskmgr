@@ -3,9 +3,9 @@
 Date: 2026-12-23. Status: memory and frames are within their limits. CPU is not decided. **Missed: the start,
 CPU while minimised as measured, and the handle count.**
 
-`ci/measure.ps1` ran once, 15 minutes, on the owner's PC while nobody used it: commit `7c4190d` (with actions,
-icons and charts), release build, Windows build 26300, 8 logical processors, 284 processes, plugged in, High
-performance, two screens at 144 Hz, GTX 1650 and Iris Xe. The whole machine was 8 % busy before and after.
+`ci/measure.ps1` ran once, 15 minutes, on the test PC while nobody used it: commit `7c4190d` (with actions,
+icons and charts), release build, Windows 11, 8 logical processors, 284 processes, plugged in, High
+performance, 144 Hz, one dedicated and one integrated graphics adapter. The whole machine was 8 % busy before and after.
 CPU is in percent of the machine: the time of one processor, divided by 8.
 
 | | Goal | Measured | |
@@ -42,7 +42,7 @@ charts (`2636b57`) had a median of 19.0 MB.
 ## What was found afterwards
 
 Measured on GitHub's Windows machines, which have 2 logical processors and draw without a graphics card. The
-numbers of one machine cannot be compared with those of the owner's PC, only with each other.
+numbers of one machine cannot be compared with those of the test PC, only with each other.
 
 - **`GetProcessTimes` cannot measure an idle window.** For a paused window it said 0.000 %, 0.950 % and
   0.633 % of one core in three runs, while the cycles said 0.618 %, 0.450 % and 0.835 %. So the CPU
@@ -50,7 +50,7 @@ numbers of one machine cannot be compared with those of the owner's PC, only wit
 - **CPU while minimised comes from GPUI.** Our threads (`collector`, `icons`) used nothing. All of it was GPUI's
   `VSyncProvider` thread, which invalidates every window at each refresh of the screen, seen or not, and the main
   thread, which answers. It does the same for a paused window. The cost should grow with the refresh rate,
-  which is 144 Hz on the owner's PC.
+  which is 144 Hz on the test PC.
 - **A change in GPUI helps.** With a trial copy of `gpui_platform_windows` (branch `try-idle-vsync`) whose thread
   wakes up 10 times a second while no window can be seen, a minimised window used 0.176 % of one core instead of
   0.748 %. These were two machines; paused, where the trial changes nothing, the second one was about a quarter
@@ -59,15 +59,15 @@ numbers of one machine cannot be compared with those of the owner's PC, only wit
   there was a window. The window came after 90 to 120 ms and the list after 145 to 180 ms. The rest is the start
   of the program, GPUI, the graphics driver and the window. Giving the list to the very first draw did not make
   it come sooner in any way that the runs could show, so that change was dropped.
-- **The start on the owner's PC is mostly the graphics card.** Measured there on 2026-12-24, commit `7ffa291`:
+- **The start on the test PC is mostly the graphics card.** Measured there on 2026-12-24, commit `7ffa291`:
   the program reaches `main` after 93 to 100 ms, the platform after about 118, the graphics device after about
-  400 and the window after about 435. GPUI starts the first adapter that Windows lists, the GTX 1650. Its device
-  takes 287 to 329 ms the first time in a process; that of the Iris Xe takes 49 to 51. The very first start of
+  400 and the window after about 435. GPUI starts the first adapter that Windows lists, the dedicated one. Its device
+  takes 287 to 329 ms the first time in a process; that of the integrated one takes 49 to 51. The very first start of
   the new program took 1,585 ms until `main`, perhaps because Defender scanned it, which was not looked into.
 - **Nothing else from that run counts.** Windows was locked, so nothing was drawn. At a 2 second
   pace, memory had a median of 20.4 MB and the handles ended where they began (680).
 
 ## What is left
 
-Try the start with the Iris Xe, and measure the CPU in cycles with the screen unlocked, both on the owner's PC.
+Try the start with the integrated adapter, and measure the CPU in cycles with the screen unlocked, both on the test PC.
 Compare with the original Task Manager.

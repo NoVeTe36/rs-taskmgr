@@ -2,7 +2,7 @@
 
 Date: 2026-12-23. Status: measured. One goal is missed, see below.
 
-Release build of commit `62a49cd` on the target PC (Windows 10.0.26300, 8 logical processors, about
+Release build of commit `62a49cd` on the target PC (Windows 11, 8 logical processors, about
 300 processes), without administrator rights, on AC power. `tm-bench collect --interval-ms 1000` ran
 for 11 minutes; `tm-bench watch` measured it from outside from minute 1 to minute 10.
 

@@ -1,12 +1,12 @@
-use std::ffi::OsStr;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use tm_collector::ElevateError;
-use windows::Win32::Foundation::{ERROR_CANCELLED, GetLastError, HANDLE, LUID};
+use windows::Win32::Foundation::{ERROR_CANCELLED, GetLastError, HANDLE, LUID, MAX_PATH};
 use windows::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME,
     SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
@@ -33,9 +33,7 @@ pub fn run_elevated(arguments: &[&str]) -> Result<(), ElevateError> {
     let program = HSTRING::from(program.as_os_str());
     let arguments = HSTRING::from(arguments.join(" "));
     // Not the folder of whoever started this run: programs load files from there.
-    let folder = HSTRING::from(
-        std::env::var_os("SystemRoot").unwrap_or_else(|| OsStr::new(r"C:\Windows").into()),
-    );
+    let folder = system_folder().map_err(|error| failed("GetSystemDirectoryW", &error))?;
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
@@ -48,6 +46,17 @@ pub fn run_elevated(arguments: &[&str]) -> Result<(), ElevateError> {
     };
     // SAFETY: the size is right, and the texts end with a zero and live until after the call.
     unsafe { ShellExecuteExW(&mut info) }.map_err(|error| failed("ShellExecuteExW", &error))
+}
+
+/// As Windows itself says. A variable such as `SystemRoot` could be set by any program of the user.
+fn system_folder() -> Result<HSTRING, Error> {
+    let mut path = [0; MAX_PATH as usize];
+    // SAFETY: takes nothing but the slice, which is live.
+    let length = unsafe { GetSystemDirectoryW(Some(&mut path)) } as usize;
+    match path.get(..length) {
+        Some(path) if !path.is_empty() => Ok(HSTRING::from_wide(path)),
+        _ => Err(Error::from_thread()),
+    }
 }
 
 fn failed(call: &'static str, error: &Error) -> ElevateError {
@@ -107,6 +116,8 @@ pub fn is_elevated() -> bool {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]
 
+    use std::path::PathBuf;
+
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Security::{PRIVILEGE_SET, PrivilegeCheck};
     use windows::core::BOOL;
@@ -136,6 +147,13 @@ mod tests {
             CloseHandle(token).unwrap();
         }
         assert!(has_it.as_bool());
+    }
+
+    #[test]
+    fn system_folder_is_the_one_of_windows() {
+        let folder = PathBuf::from(system_folder().unwrap().to_os_string());
+        assert!(folder.is_absolute());
+        assert!(folder.join("kernel32.dll").is_file());
     }
 
     #[test]
