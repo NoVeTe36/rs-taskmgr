@@ -270,7 +270,7 @@ pub fn refusal(error: &ControlError) -> String {
 pub fn restart(restart: &Restart) -> String {
     match restart {
         Restart::Asking => {
-            "Đang chờ bạn trả lời Windows. Đồng ý thì app mở lại với đúng phần đang xem.".into()
+            "Đang chờ bạn trả lời Windows. Đồng ý thì app mở lại với quyền đó.".into()
         }
         Restart::Cancelled => "Đã hủy, app vẫn chạy như cũ.".into(),
         Restart::Failed(error) => {

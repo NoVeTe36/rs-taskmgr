@@ -63,7 +63,7 @@ fn everything_fits_the_smallest_window(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
     test.pause();
     test.show_disks(&[0, 1]);
-    for (width, height) in [(720.0, 520.0), (1200.0, 720.0)] {
+    for (width, height) in [(720.0, 420.0), (720.0, 540.0), (1200.0, 720.0)] {
         test.cx.simulate_resize(size(px(width), px(height)));
         for opener in ["row-0", "tile-Cpu", "tile-Disks", "startup"] {
             test.click(opener);
@@ -160,6 +160,64 @@ fn tile_works_with_the_keyboard(cx: &mut TestAppContext) {
         }
     }
     assert!(test.has("part"));
+    answer(&mut test, "enter");
+    assert!(!test.has("part"), "the same key closes it");
+}
+
+/// Both halves of a double click on what asks, where the answer comes up below the mouse.
+#[gpui::test]
+fn double_click_does_not_answer_its_own_question(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.click("row-1");
+    test.click("end-tree");
+    let position = test.center("yes");
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    let mut press = |click_count| {
+        test.cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            modifiers,
+            button,
+            click_count,
+            first_mouse: false,
+        });
+        test.cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            modifiers,
+            button,
+            click_count,
+        });
+        test.view.read_with(test.cx, |view, _| {
+            view.action.as_ref().unwrap().state.clone()
+        })
+    };
+    assert_eq!(press(2), State::Asking);
+    assert_ne!(press(1), State::Asking);
+}
+
+#[gpui::test]
+fn title_bar_does_not_answer_the_question(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.click("row-1");
+    test.click("end");
+    for place in ["cover-grip", "Thu nhỏ"] {
+        test.click(place);
+        assert!(test.has("question"), "{place}");
+    }
+}
+
+#[gpui::test]
+fn press_in_the_panel_leaves_the_keys_to_the_list(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.click("row-0");
+    for place in ["panel", "details", "resume"] {
+        test.click(place);
+        assert!(
+            is_focused(&mut test, |view, _| view.list_focus.clone()),
+            "{place}"
+        );
+    }
+    test.cx.simulate_keystrokes("down");
+    assert_eq!(test.selected(), Some(key(2)));
 }
 
 #[gpui::test]
@@ -187,7 +245,10 @@ fn part_that_is_gone_closes_the_panel(cx: &mut TestAppContext) {
 fn focus_does_not_go_with_the_process(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
     test.click("row-2");
-    test.click("details");
+    test.view.update_in(test.cx, |view, window, cx| {
+        window.focus(&view.body_focus, cx);
+    });
+    test.cx.run_until_parked();
     assert!(!is_focused(&mut test, |view, _| view.list_focus.clone()));
     test.change(three()[..2].to_vec());
     assert!(!test.has("panel"));
@@ -314,6 +375,7 @@ fn colours_need_the_memory_of_the_machine(cx: &mut TestAppContext) {
         snapshot.processes[0].cpu_percent = Some(30.0);
         snapshot.processes[0].io_per_sec = Some(5 << 20);
         view.table.show(Arc::new(snapshot));
+        assert_eq!(view.table.io_per_sec(), Some(5 << 20));
     });
     // 3,000 bytes are 3 percent.
     assert_eq!(heat(&test), Some([4, 3, 0, 3]));

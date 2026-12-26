@@ -240,8 +240,8 @@ impl TaskManager {
         if let Some(action) = &mut self.action
             && action.state == State::Asking
         {
-            window.focus(&self.list_focus, cx);
             action.state = State::Running;
+            self.focus_page(window, cx);
             self.follow_state(window, cx);
         }
     }
@@ -249,7 +249,7 @@ impl TaskManager {
     /// The user said no, or has read the message.
     pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_earlier(cx);
-        window.focus(&self.list_focus, cx);
+        self.focus_page(window, cx);
     }
 
     /// Asks whether to end what did not close.
@@ -316,7 +316,7 @@ impl TaskManager {
                 dismiss_button("restart-dismiss", theme).on_click(cx.listener(
                     |this, _, window, cx| {
                         this.restart = None;
-                        window.focus(&this.list_focus, cx);
+                        this.focus_page(window, cx);
                         cx.notify();
                     },
                 )),

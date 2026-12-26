@@ -4,10 +4,11 @@ use gpui::{
     AccessibleAction, AnyElement, Context, IntoElement, Pixels, Role, Stateful, Window,
     WindowControlArea, div, prelude::*, px, rgb,
 };
-use tm_core::Series;
+use tm_core::{Column, Series};
 
 use crate::app::{Page, Rhythm, TaskManager};
 use crate::control::{Glyph, button, choice, glyph, option};
+use crate::format;
 use crate::table::Layout;
 use crate::text;
 use crate::theme::Theme;
@@ -122,6 +123,8 @@ impl TaskManager {
         // A click with the mouse never gets here, so a screen reader needs a way of its own.
         let click = AccessibleAction::Click;
         div()
+            // The press would answer a question below.
+            .occlude()
             .absolute()
             .top_0()
             .right_0()
@@ -152,7 +155,10 @@ impl TaskManager {
     /// Lets the window be moved while something covers the row at the top.
     pub(crate) fn render_grip() -> impl IntoElement {
         div()
+            .debug_selector(|| "cover-grip".into())
             .window_control_area(WindowControlArea::Drag)
+            // The press would answer the question below.
+            .occlude()
             .absolute()
             .top_0()
             .left_0()
@@ -167,7 +173,11 @@ impl TaskManager {
                 .py_0()
                 .on_click(cx.listener(move |this, _, _, cx| this.set_rhythm(rhythm, cx)))
         });
-        let count = (self.shown > 0).then(|| text::processes(self.table.rows().len()));
+        let count = (self.shown > 0).then(|| {
+            let io = format::rate(self.table.io_per_sec());
+            let count = text::processes(self.table.rows().len());
+            format!("{count}, {} {io}", text::column(Column::Io))
+        });
         div()
             .id("bottom")
             .debug_selector(|| "bottom".into())

@@ -104,8 +104,12 @@ impl TaskManager {
             .debug_selector(|| "panel".into())
             .role(Role::Group)
             .aria_label(title)
-            // Only to know whether the focus is inside.
+            // To know whether the focus is inside.
             .track_focus(&self.panel_focus)
+            // The keys stay with the list, so that they still act on its selected line.
+            .when(self.page == Page::Processes, |panel| {
+                panel.capture_any_mouse_down(|_, window, _| window.prevent_default())
+            })
             .flex_none()
             .w(PANEL_WIDTH)
             .min_h_0()

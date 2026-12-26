@@ -14,7 +14,7 @@ The list shows every process with its icon, as apps, as a tree or as a flat list
 sorting, colours for what uses most, and the path and command line of the selected process. It can close, end, suspend, resume and prioritise a process, and end a whole app or
 tree after a question. It opens with the rights of the user and asks for no more. When Windows refuses
 an action, or in the row at the bottom at any time, it offers to open again as administrator: Windows
-asks once, the new window comes up with the same panel and takes the place of the old one, and from then on nothing
+asks once, the new window comes up with the same kind of panel and takes the place of the old one, and from then on nothing
 asks again until it is closed. The refused action is not repeated by itself. It never stops several background
 services at once, such as every `svchost.exe`; for a single one it warns first, and Enter then cancels.
 

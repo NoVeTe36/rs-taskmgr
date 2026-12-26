@@ -265,6 +265,14 @@ impl Table {
         ])
     }
 
+    /// Bytes per second of all processes, whatever the filter hides.
+    #[must_use]
+    pub fn io_per_sec(&self) -> Option<u64> {
+        let rows = self.snapshot.processes.iter();
+        rows.filter_map(|row| row.io_per_sec)
+            .reduce(u64::saturating_add)
+    }
+
     /// The program of a line: its folded path, and the path itself, if Windows tells.
     #[must_use]
     pub fn program(&self, line: usize) -> Option<(&Arc<OsStr>, &Arc<OsStr>)> {

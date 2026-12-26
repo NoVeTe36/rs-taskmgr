@@ -169,7 +169,7 @@ pub(crate) fn start(
                 size(px(1200.0), px(720.0)),
                 cx,
             ))),
-            window_min_size: Some(size(px(720.0), px(520.0))),
+            window_min_size: Some(size(px(720.0), px(420.0))),
             titlebar: Some(TitlebarOptions {
                 title: Some(text::TITLE.into()),
                 // The top row is where Windows would write the title.
@@ -432,6 +432,16 @@ impl TaskManager {
         cx.notify();
     }
 
+    /// Gives the keys back once a message is gone.
+    pub(crate) fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Startup {
+            let startup = self.startup.clone();
+            startup.update(cx, |startup, cx| startup.go_to_list(window, cx));
+        } else {
+            window.focus(&self.list_focus, cx);
+        }
+    }
+
     /// Opens a page. The keys stay where they are.
     pub(crate) fn set_page(&mut self, next: Page, cx: &mut Context<Self>) {
         if self.page == Page::Startup && next != Page::Startup {
@@ -600,7 +610,7 @@ impl Render for TaskManager {
             }))
             .child(self.render_top(theme, cx))
             .when(self.shows_numbers(), |view| {
-                view.child(self.render_tiles(theme, cx))
+                view.child(self.render_tiles(theme, window, cx))
                     .children(self.render_warning(theme))
             })
             .child(self.render_middle(theme, window, cx))

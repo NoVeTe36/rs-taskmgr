@@ -1,6 +1,9 @@
 //! The whole machine: a tile for each part at the top, and the chosen one in the panel.
 
-use gpui::{Context, FontWeight, IntoElement, Role, Window, div, point, prelude::*, px, relative};
+use gpui::{
+    ClickEvent, Context, FontWeight, IntoElement, Pixels, Role, Window, div, point, prelude::*, px,
+    relative,
+};
 use tm_core::Series;
 
 use crate::app::{Page, TaskManager};
@@ -13,15 +16,26 @@ use crate::theme::Theme;
 
 /// Of the large chart, and of each one if there are several.
 const CHART_HEIGHTS: (f32, f32) = (190.0, 110.0);
+/// Lower windows need the room for the list.
+const ROOM_FOR_CHARTS: Pixels = px(540.0);
 /// So many processors in a row still have room for `100%`.
 const CORES_IN_A_ROW: u16 = 8;
 
 impl TaskManager {
-    pub(crate) fn render_tiles(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_tiles(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let has_charts = window.viewport_size().height >= ROOM_FOR_CHARTS;
         let tiles = machine::tiles(self.table.system());
         let tiles: Vec<_> = tiles
             .into_iter()
-            .map(|summary| self.render_tile(summary, theme, cx).into_any_element())
+            .map(|summary| {
+                let tile = self.render_tile(summary, has_charts, theme, cx);
+                tile.into_any_element()
+            })
             .collect();
         div()
             .id("tiles")
@@ -39,6 +53,7 @@ impl TaskManager {
     fn render_tile(
         &self,
         summary: Summary,
+        has_chart: bool,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -60,7 +75,7 @@ impl TaskManager {
             .aria_toggled(is_open.into())
             .flex_1()
             .min_w_0()
-            .h(px(108.0))
+            .h(px(if has_chart { 108.0 } else { 60.0 }))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -68,7 +83,9 @@ impl TaskManager {
             .bg(theme.background)
             .border_color(theme.border)
             .when(is_open, |tile| tile.bg(theme.chosen).border_color(color))
-            .on_click(cx.listener(move |this, _, window, cx| this.toggle_part(tile, window, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.toggle_part(tile, event, window, cx);
+            }))
             .child(
                 div()
                     .flex_none()
@@ -91,14 +108,16 @@ impl TaskManager {
                     .whitespace_nowrap()
                     .child(value),
             )
-            .child(
-                div()
-                    .debug_selector(|| format!("chart-{tile:?}"))
-                    .flex_1()
-                    .min_h_0()
-                    .mt_1()
-                    .child(line),
-            )
+            .when(has_chart, |button| {
+                button.child(
+                    div()
+                        .debug_selector(|| format!("chart-{tile:?}"))
+                        .flex_1()
+                        .min_h_0()
+                        .mt_1()
+                        .child(line),
+                )
+            })
     }
 
     /// Percentages always have the same scale. The network has no end, so its peak is the scale.
@@ -114,14 +133,26 @@ impl TaskManager {
         }
     }
 
-    fn toggle_part(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_part(
+        &mut self,
+        tile: Tile,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.page == Page::Performance && self.chosen == tile {
             self.close_panel(window, cx);
             return;
         }
         self.chosen = tile;
         self.body_scroll.set_offset(point(px(0.0), px(0.0)));
-        self.go_to_page(Page::Performance, window, cx);
+        if matches!(event, ClickEvent::Keyboard(_)) {
+            // The same key closes it again.
+            self.set_page(Page::Performance, cx);
+            cx.notify();
+        } else {
+            self.go_to_page(Page::Performance, window, cx);
+        }
     }
 
     /// The chosen part. Each disk and each graphics adapter has a chart of its own.

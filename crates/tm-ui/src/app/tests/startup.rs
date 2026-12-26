@@ -441,6 +441,21 @@ fn question_does_not_come_up_beside_the_startup_apps(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn message_that_goes_leaves_the_keys_here(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    *test.windows.answer.lock().unwrap() = Err(ElevateError::Windows {
+        call: "ShellExecuteExW",
+        code: 5,
+    });
+    test.open_startup(entries());
+    test.click("restart-elevated");
+    test.wait_until(|view| matches!(view.restart, Some(Restart::Failed(_))));
+    test.click("restart-dismiss");
+    test.cx.simulate_keystrokes("down");
+    assert_eq!(test.page(StartupPage::selected_line), Some(0));
+}
+
 /// Until the list is there again, the row still shows the old state.
 #[gpui::test]
 fn second_press_waits_for_the_new_list(cx: &mut TestAppContext) {
