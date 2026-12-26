@@ -6,28 +6,37 @@ measured on the same one. Processor time is in percent of the whole machine. 1 M
 
 A goal that was missed is marked as missed.
 
+Measured on 2026-12-26 at commit `bb8f603`. Other programs kept the machine about 11 % busy meanwhile.
+
 | | Goal | Measured | |
 | --- | --- | --- | --- |
-| Private memory over 10 minutes | 50 MB | median 21.9 MB, at most 24.2 MB | met |
-| Processor time, reading every second | 0.3 % | 0.156 % | met |
-| Processor time while minimised | 0.02 % | 0.195 % | **missed** |
-| More handles after 10 minutes | 5 | 17 | **missed** |
-| Start until the list is there | 300 ms | median 492 ms, at most 1,820 ms | **missed** |
-| Longest frame while scrolling | 50 ms | 8.5 ms | met |
-| Sorting and grouping 5,000 processes | 2 ms | 1.5 ms | met |
+| Private memory over 2 minutes | 50 MB | median 21.7 MB, at most 22.6 MB | met |
+| Start until the list is there, 10 runs | 300 ms | median 515 ms, the first 2,072 ms, the others 497 to 538 ms | **missed** |
+| Longest frame while scrolling | 50 ms | 8.1 ms; 8.5 ms with a source that hangs | met |
+| Sorting and grouping 5,000 processes, 99 of 100 | 2 ms | 1.97 ms or less; the slowest single one 2.2 ms | met |
 | Network connections | 0 | 0 | met |
 
-These numbers are from 2026-12-23, before the window got its present layout,
-and have not been measured again since. The processor times were read from
-the clock ticks of Windows, which are coarse for a window that rests, so take them as rough.
+Processor time, counted in two ways. The clock ticks of Windows are coarse for a window that rests, so the cycles are
+the better number, and they decide here whether a goal is met.
 
-Most of the start is the graphics card waking up. The cost while minimised comes from GPUI, which wakes up at
-every refresh of the screen, seen or not. The number of handles stopped growing after the 10 minutes. What was found
-out about each: [decisions/0003-ui-cost.md](decisions/0003-ui-cost.md).
+| | Goal | From cycles | From clock ticks | |
+| --- | --- | --- | --- | --- |
+| Reading every 2 seconds, 2 minutes | | 0.303 % | 0.125 % | |
+| Reading every second, 30 seconds | 0.3 % | 0.406 % | 0.235 % | **missed** |
+| Behind another window, 30 seconds | | 0.381 % | 0.176 % | |
+| Minimised, 30 seconds | 0.02 % | 0.337 % | 0.176 % | **missed** |
+| Paused, 30 seconds | 0.02 % | 0.195 % | 0.841 % | **missed** |
+
+There is also a goal of at most 5 more handles after 10 minutes. This run was too short to tell; an earlier one on
+2026-12-23 missed it with 17. In these 2 minutes they went from 699 to 684.
+
+Most of the start is the graphics card waking up. The cost while minimised or paused comes from GPUI, which wakes up
+at every refresh of the screen, seen or not. What was found out about each, on an earlier version:
+[decisions/0003-ui-cost.md](decisions/0003-ui-cost.md).
 
 ## Measure it yourself
 
-Leave mouse and keyboard alone for about 15 minutes and keep the screen unlocked.
+Leave mouse and keyboard alone for about 15 minutes, or 5 with `-LongSeconds 120 -ShortSeconds 30`, and keep the screen unlocked.
 
 ```
 cargo build --locked --release -p tm-bench
