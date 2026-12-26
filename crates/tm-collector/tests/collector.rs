@@ -126,7 +126,7 @@ fn starting_paused_does_not_sample() {
 }
 
 #[test]
-fn resume_starts_from_a_new_baseline() {
+fn resume_goes_on_from_before_the_pause() {
     let every = Pace::Every(Duration::from_secs(5));
     let (collector, notified) = start(every, |_| Ok(()));
     notified.recv_timeout(PATIENCE).unwrap();
@@ -134,7 +134,8 @@ fn resume_starts_from_a_new_baseline() {
     collector.set_pace(Pace::Paused);
     collector.set_pace(every);
     let first = notified.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!(!has_rates(&collector.latest().unwrap()));
+    // Without them, the charts would show a gap.
+    assert!(has_rates(&collector.latest().unwrap()));
     let wait = notified.recv_timeout(PATIENCE).unwrap() - first;
     assert!(has_rates(&collector.latest().unwrap()));
     assert!(wait < WARM_UP + SLACK, "{wait:?}");

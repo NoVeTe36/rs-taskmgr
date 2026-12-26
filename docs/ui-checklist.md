@@ -34,7 +34,8 @@ Phần máy không tự thử được, khoảng 20 phút. Ghi "đạt" hoặc �
 9. **Icon.** Icon phải giống Task Manager gốc, kể cả app từ Microsoft Store như Calculator. Cuộn nhanh:
    chữ và cột không nhảy khi icon hiện ra.
 10. **Trang Hiệu năng.** Mỗi phần của máy có một thẻ: CPU, RAM, từng ổ đĩa, mạng, từng GPU. Đường chạy từ
-    phải sang trái. Bấm Tạm dừng nửa phút rồi chạy tiếp: đường phải đứt ở đoạn dừng.
+    phải sang trái. Thu nhỏ cửa sổ vài giây rồi mở lại, bấm Tạm dừng nửa phút rồi chạy tiếp: đường phải
+    liền. Số đầu tiên sau đoạn dừng là mức trung bình của cả đoạn đó.
     - Mở trang Performance của Task Manager gốc bên cạnh: ổ đĩa phải cùng số và cùng chữ cái, GPU cùng tên.
       Mức dùng GPU, bộ nhớ và nhiệt độ gần bằng nhau; mở một video để thấy GPU tăng ở cả hai bên.
     - GPU cùng số thứ tự: GPU của CPU trước, card rời sau.

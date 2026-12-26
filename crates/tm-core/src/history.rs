@@ -7,8 +7,6 @@ use crate::snapshot::SystemRow;
 
 /// How far back the history goes.
 pub const HISTORY: Duration = Duration::from_secs(60);
-/// Samples this far apart have a pause between them. The slowest pace rests for 2 seconds.
-const PAUSE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Series {
@@ -93,7 +91,8 @@ impl History {
 
     /// Where each value is in the minute before `now`, from 0 to 1 for now, and the value.
     ///
-    /// `None` interrupts the line: there was a pause, or Windows gave no number.
+    /// `None` interrupts the line: Windows gave no number. A pause does not, because the number
+    /// after it is the average since then.
     pub fn points(
         &self,
         series: Series,
@@ -101,17 +100,10 @@ impl History {
     ) -> impl Iterator<Item = (f32, Option<f32>)> {
         let place =
             move |at: Duration| 1.0 - now.saturating_sub(at).as_secs_f32() / HISTORY.as_secs_f32();
-        let mut before = None;
         let samples = self.samples.iter();
         samples
             .filter(move |sample| now.saturating_sub(sample.at) <= HISTORY)
-            .flat_map(move |sample| {
-                let since = before.replace(sample.at);
-                let pause = since.filter(|&since| sample.at - since >= PAUSE);
-                let gap = pause.map(|since| (place(since), None));
-                let point = (place(sample.at), sample.value(series));
-                gap.into_iter().chain([point])
-            })
+            .map(move |sample| (place(sample.at), sample.value(series)))
     }
 
     /// The largest value in the minute before `now`, or 0 without any.
@@ -158,18 +150,18 @@ mod tests {
     }
 
     #[test]
-    fn gaps_stay_gaps() {
+    fn only_unknown_numbers_make_a_gap() {
         let mut history = History::default();
         history.push(seconds(10), &cpu(1.0));
         history.push(seconds(12), &SystemRow::default());
         history.push(seconds(14), &cpu(2.0));
-        // Paused for half a minute.
+        // Paused for half a minute: the number is the average since then.
         history.push(seconds(44), &cpu(3.0));
         let values: Vec<_> = history
             .points(Series::Cpu, seconds(44))
             .map(|(_, value)| value)
             .collect();
-        assert_eq!(values, [Some(1.0), None, Some(2.0), None, Some(3.0)]);
+        assert_eq!(values, [Some(1.0), None, Some(2.0), Some(3.0)]);
     }
 
     #[test]
