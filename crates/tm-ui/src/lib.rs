@@ -7,6 +7,8 @@ mod actions;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod bars;
+#[cfg(windows)]
 mod chart;
 #[cfg(windows)]
 mod confirm;
@@ -31,7 +33,7 @@ mod measure;
 #[cfg(windows)]
 mod menu;
 #[cfg(windows)]
-mod nav;
+mod panel;
 #[cfg(windows)]
 mod performance;
 #[cfg_attr(not(windows), allow(dead_code))]

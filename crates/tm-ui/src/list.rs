@@ -6,22 +6,24 @@ use gpui::{
 use tm_core::Column;
 
 use crate::actions::Verb;
-use crate::app::TaskManager;
+use crate::app::{Page, TaskManager};
 use crate::control::{Glyph, button, glyph, mark};
-use crate::format;
-use crate::machine;
 use crate::scrollbar::{Thumb, thumb};
 use crate::table::{Cells, Item, Line, Step};
 use crate::text;
 use crate::theme::Theme;
 
 pub const ROW_HEIGHT: Pixels = px(32.0);
-const HEADER_HEIGHT: Pixels = px(52.0);
+const HEADER_HEIGHT: Pixels = px(32.0);
 const INDENT: f32 = 16.0;
 pub const ICON_SIZE: Pixels = px(16.0);
 /// Deeper lines are not indented further, so that their names stay in the column.
 const DEEPEST_INDENT: u16 = 12;
 const SCROLLBAR_WIDTH: Pixels = px(12.0);
+/// Of the columns with numbers.
+const WIDTHS: [f32; 5] = [72.0, 76.0, 104.0, 104.0, 96.0];
+/// The name keeps at least this much, or a column goes.
+const NAME_WIDTH: f32 = 150.0;
 
 actions!(
     list,
@@ -58,13 +60,20 @@ pub struct Grab {
 }
 
 impl TaskManager {
-    pub(crate) fn render_list(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `width` is that of the table.
+    pub(crate) fn render_list(
+        &self,
+        width: Pixels,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let shown = shown_columns(width.into());
         let rows = uniform_list(
             "rows",
             self.table.lines().len(),
             cx.processor(move |this, lines: std::ops::Range<usize>, _, cx| {
                 lines
-                    .filter_map(|line| this.render_line(line, theme, cx))
+                    .filter_map(|line| this.render_line(line, shown, theme, cx))
                     .collect::<Vec<_>>()
             }),
         )
@@ -81,10 +90,11 @@ impl TaskManager {
         let (out, r#in) = (step(Step::Out), step(Step::In));
         div()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.render_header(theme, cx))
+            .child(self.render_header(shown, theme, cx))
             .child(
                 div()
                     .id("list")
@@ -132,57 +142,37 @@ impl TaskManager {
             )
     }
 
-    fn render_header(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(
+        &self,
+        shown: [bool; 5],
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let sort = self.table.sort();
-        let (cpu, memory) = machine::totals(self.table.system());
-        let io = format::rate(self.table.io_per_sec());
         let title = |column: Column| {
-            // Of the whole machine, above the column that it is the sum of.
-            let total = match column {
-                Column::Name | Column::Pid | Column::PrivateBytes => "",
-                Column::Cpu => &cpu,
-                Column::WorkingSet => &memory,
-                Column::Io => &io,
-            };
             let name = text::column(column);
             let arrow = match (sort.column == column, sort.descending) {
                 (false, _) => "",
                 (true, true) => " ▼",
                 (true, false) => " ▲",
             };
-            let button = button(
-                name,
-                format!("{name}{arrow} {total}").trim_end().to_owned(),
-                theme,
-            )
-            .debug_selector(|| format!("header-{column:?}"))
-            .size_full()
-            .flex()
-            .flex_col()
-            .justify_end()
-            .px_2()
-            .pb_1()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.table.sort_by(column);
-                cx.notify();
-            }));
+            let title = format!("{name}{arrow}");
+            let button = button(name, title.clone(), theme)
+                .debug_selector(|| format!("header-{column:?}"))
+                .size_full()
+                .flex()
+                .items_center()
+                .px_2()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.table.sort_by(column);
+                    cx.notify();
+                }));
             button
-                .when(column != Column::Name, gpui::Styled::items_end)
+                .when(column != Column::Name, gpui::Styled::justify_end)
                 .when(column == Column::Name, gpui::Styled::pl_5)
                 .whitespace_nowrap()
-                .child(
-                    div()
-                        .text_size(px(17.0))
-                        .line_height(px(22.0))
-                        .text_color(theme.text)
-                        .child(total.to_owned()),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .line_height(px(18.0))
-                        .child(format!("{name}{arrow}")),
-                )
+                .text_size(px(12.0))
+                .child(title)
         };
         columns(
             title(Column::Name),
@@ -193,6 +183,7 @@ impl TaskManager {
                 title(Column::PrivateBytes),
                 title(Column::Io),
             ],
+            shown,
         )
         .flex_none()
         .h(HEADER_HEIGHT)
@@ -204,6 +195,7 @@ impl TaskManager {
     fn render_line(
         &mut self,
         position: usize,
+        shown: [bool; 5],
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -269,7 +261,7 @@ impl TaskManager {
             .child(arrow)
             .child(icon)
             .child(div().flex_1().min_w_0().truncate().child(name));
-        let row = columns(name, cells)
+        let row = columns(name, cells, shown)
             .id(position)
             .debug_selector(|| format!("row-{position}"))
             .role(Role::ListItem)
@@ -358,7 +350,7 @@ impl TaskManager {
     fn select(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.list_focus, cx);
         self.table.select(Some(item.clone()));
-        cx.notify();
+        self.show_selected(cx);
     }
 
     pub(crate) fn act_on_selected(
@@ -387,6 +379,13 @@ impl TaskManager {
         if let Some(line) = self.table.selected_line() {
             self.scroll.scroll_to_item(line, ScrollStrategy::Nearest);
         }
+        self.show_selected(cx);
+    }
+
+    /// The panel at the right is about the selected line from now on.
+    fn show_selected(&mut self, cx: &mut Context<Self>) {
+        self.set_page(Page::Processes, cx);
+        self.body_scroll.set_offset(point(px(0.0), px(0.0)));
         cx.notify();
     }
 
@@ -479,9 +478,24 @@ fn follow_mouse(cx: &mut Context<TaskManager>) -> impl IntoElement {
     .size_0()
 }
 
+/// Which columns with numbers have room beside the name. The processor and the memory always do.
+fn shown_columns(width: f32) -> [bool; 5] {
+    let mut shown = [false, true, true, false, false];
+    let mut room = width - f32::from(SCROLLBAR_WIDTH) - NAME_WIDTH - WIDTHS[1] - WIDTHS[2];
+    // From what helps most: the I/O, the PID, the private bytes.
+    for column in [4, 0, 3] {
+        room -= WIDTHS[column];
+        if room < 0.0 {
+            break;
+        }
+        shown[column] = true;
+    }
+    shown
+}
+
 /// The same widths for the header and for each line.
-fn columns<E: IntoElement>(name: impl IntoElement, numbers: [E; 5]) -> gpui::Div {
-    let widths = [72.0, 76.0, 104.0, 104.0, 96.0].map(px);
+fn columns<E: IntoElement>(name: impl IntoElement, numbers: [E; 5], shown: [bool; 5]) -> gpui::Div {
+    let numbers = numbers.into_iter().zip(WIDTHS).zip(shown);
     div()
         .w_full()
         .flex()
@@ -489,8 +503,27 @@ fn columns<E: IntoElement>(name: impl IntoElement, numbers: [E; 5]) -> gpui::Div
         .child(div().flex_1().min_w_0().h_full().child(name))
         .children(
             numbers
-                .into_iter()
-                .zip(widths)
-                .map(|(number, width)| div().w(width).h_full().flex_none().child(number)),
+                .filter(|(_, is_shown)| *is_shown)
+                .map(|((number, width), _)| div().w(px(width)).h_full().flex_none().child(number)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_tables_keep_what_matters_most() {
+        for (width, shown) in [
+            (1200.0, [true; 5]),
+            (614.0, [true; 5]),
+            (613.0, [true, true, true, false, true]),
+            (510.0, [true, true, true, false, true]),
+            (509.0, [false, true, true, false, true]),
+            (437.0, [false, true, true, false, false]),
+            (340.0, [false, true, true, false, false]),
+        ] {
+            assert_eq!(shown_columns(width), shown, "{width}");
+        }
+    }
 }

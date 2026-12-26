@@ -4,7 +4,7 @@ use tm_collector::{ControlError, DetailsError, ElevateError, Priority, SourceErr
 use tm_core::{Column, StartupSource, Switch};
 
 use crate::actions::{Action, Restart, State, Verb};
-use crate::app::Page;
+use crate::machine::Tile;
 use crate::startup::Refusal;
 use crate::table::Layout;
 
@@ -55,7 +55,6 @@ pub const SENT: &str = "Gửi";
 pub const DEDICATED: &str = "Bộ nhớ riêng";
 pub const SHARED: &str = "Bộ nhớ dùng chung";
 pub const TEMPERATURE: &str = "Nhiệt độ";
-pub const WHOLE_MACHINE: &str = "Cả máy";
 pub const EACH_PROCESSOR: &str = "Từng luồng xử lý";
 pub const USAGE_AXIS: &str = "% sử dụng";
 pub const MEMORY_AXIS: &str = "% bộ nhớ đang dùng";
@@ -65,10 +64,24 @@ pub const NETWORK_AXIS: &str = "Nhận và gửi";
 pub const MINUTE_AGO: &str = "60 giây trước";
 pub const NOW: &str = "bây giờ";
 pub const NETWORK: &str = "Mạng";
+pub const NO_NUMBERS: &str = "Windows không cho số liệu nào.";
+
+pub const GPU: &str = "GPU";
+
+#[must_use]
+pub fn tile(tile: Tile) -> &'static str {
+    match tile {
+        Tile::Cpu => CPU,
+        Tile::Memory => MEMORY,
+        Tile::Disks => DISK,
+        Tile::Network => NETWORK,
+        Tile::Gpus => GPU,
+    }
+}
 
 #[must_use]
 pub fn gpu(position: usize) -> String {
-    format!("GPU {position}")
+    format!("{GPU} {position}")
 }
 
 #[must_use]
@@ -76,9 +89,13 @@ pub fn processors(count: usize) -> String {
     format!("{count} luồng xử lý")
 }
 
+/// [`processors`], where there is little room.
+#[must_use]
+pub fn threads(count: usize) -> String {
+    format!("{count} luồng")
+}
+
 pub const RHYTHM: &str = "Cập nhật mỗi";
-pub const IS_PAUSED: &str = "Đang tạm dừng cập nhật, số liệu đứng yên.";
-pub const GO_ON: &str = "Cập nhật tiếp";
 pub const EVERY_SECOND: &str = "1 giây";
 pub const EVERY_TWO_SECONDS: &str = "2 giây";
 pub const PAUSED: &str = "Tạm dừng";
@@ -96,13 +113,12 @@ pub fn problem(error: &SourceError) -> String {
     }
 }
 
-pub const NOTHING_SELECTED: &str = "Chọn một dòng để xem đường dẫn và command line.";
 /// Why a button does nothing.
-pub const NO_LINE_SELECTED: &str = "Chưa chọn dòng nào";
 pub const NO_PATH: &str = "Không biết đường dẫn";
 pub const PATH: &str = "Đường dẫn";
 pub const COMMAND_LINE: &str = "Command line";
 pub const READING: &str = "Đang đọc…";
+pub const KIND: &str = "Loại";
 pub const IS_32_BIT: &str = "32-bit";
 
 #[must_use]
@@ -156,6 +172,8 @@ pub fn verb(verb: Verb) -> &'static str {
 }
 
 pub const PRIORITIES: &str = "Mức ưu tiên ▸";
+/// The button that opens the same menu.
+pub const PRIORITY: &str = "Mức ưu tiên";
 
 #[must_use]
 pub fn priority(priority: Priority) -> &'static str {
@@ -252,7 +270,7 @@ pub fn refusal(error: &ControlError) -> String {
 pub fn restart(restart: &Restart) -> String {
     match restart {
         Restart::Asking => {
-            "Đang chờ bạn trả lời Windows. Đồng ý thì app mở lại ở trang này.".into()
+            "Đang chờ bạn trả lời Windows. Đồng ý thì app mở lại với đúng phần đang xem.".into()
         }
         Restart::Cancelled => "Đã hủy, app vẫn chạy như cũ.".into(),
         Restart::Failed(error) => {
@@ -266,19 +284,16 @@ pub fn restart(restart: &Restart) -> String {
     }
 }
 
-#[must_use]
-pub fn page(page: Page) -> &'static str {
-    match page {
-        Page::Processes => PROCESSES,
-        Page::Performance => PERFORMANCE,
-        Page::Startup => STARTUP,
-    }
-}
-
-pub const PAGES: &str = "Trang";
-/// The button that opens and closes the column with the pages.
-pub const NAV: &str = "Tên các trang";
-pub const PERFORMANCE: &str = "Hiệu năng";
+/// The parts of the window.
+pub const WHOLE_MACHINE: &str = "Cả máy";
+pub const STATUS: &str = "Thanh trạng thái";
+pub const CLOSE_PANEL: &str = "Đóng khung";
+pub const MINIMIZE: &str = "Thu nhỏ";
+pub const MAXIMIZE: &str = "Phóng to";
+pub const RESTORE: &str = "Khôi phục kích thước";
+pub const CLOSE_WINDOW: &str = "Đóng cửa sổ";
+/// [`STARTUP`], where there is little room.
+pub const STARTUP_BUTTON: &str = "Khởi động";
 pub const STARTUP: &str = "Khởi động cùng Windows";
 pub const STARTUP_FILTER: &str = "Lọc theo tên (Ctrl+F)";
 pub const STARTUP_READING: &str = "Đang đọc danh sách…";
@@ -287,12 +302,10 @@ pub const NO_STARTUP: &str = "Danh sách trống.";
 pub const NO_STARTUP_MATCH: &str = "Không có app nào khớp";
 pub const STARTUP_NOTE: &str = "Chưa gồm app từ Microsoft Store và tác vụ của Task Scheduler. Bật, tắt có hiệu lực từ lần đăng nhập sau; app đang chạy không bị đóng.";
 pub const STARTUP_SETTINGS: &str = "Mở trong Cài đặt Windows";
+/// [`STARTUP_SETTINGS`], where there is little room.
+pub const SETTINGS: &str = "Cài đặt";
 pub const SETTINGS_NOT_OPENED: &str = "Không mở được Cài đặt Windows";
-pub const NO_ENTRY_SELECTED: &str = "Chọn một mục để bật, tắt hoặc mở vị trí file.";
-pub const NAME: &str = "Tên";
-pub const STATE: &str = "Trạng thái";
-pub const SOURCE: &str = "Nguồn";
-pub const PROGRAM: &str = "File chạy";
+pub const NO_ENTRY_SELECTED: &str = "Chọn một mục để xem file chạy và mở vị trí của nó.";
 /// The entry in the unnamed value of its registry key.
 pub const UNNAMED: &str = "(Mặc định)";
 

@@ -17,19 +17,19 @@ use tm_collector::{
     StartupStore,
 };
 
-use tm_core::{History, Series};
+use tm_core::History;
 
-use crate::actions::{Action, Elevate, Locate, Restart, Verb};
+use crate::actions::{Action, Elevate, Locate, Restart};
 use crate::confirm::Question;
-use crate::control::{Glyph, button, choice, command, option, title_row};
 use crate::details::Answer;
 use crate::icons::{Found, Icons};
 use crate::input::{self, Changed, TextInput};
 use crate::list::{self, Grab};
+use crate::machine::Tile;
 use crate::menu::{self, Menu};
-use crate::nav;
+use crate::panel::PANEL_WIDTH;
 use crate::startup::{self, NeedsRights, OpenSettings, Refresh, StartupPage, StartupServices};
-use crate::table::{Layout, Table};
+use crate::table::Table;
 use crate::text;
 use crate::theme::Theme;
 
@@ -59,10 +59,14 @@ impl Rhythm {
     }
 }
 
+/// What the panel at the right is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    /// The selected line. Without one, there is no panel.
     Processes,
+    /// A part of the machine.
     Performance,
+    /// The apps that start with Windows.
     Startup,
 }
 
@@ -165,9 +169,11 @@ pub(crate) fn start(
                 size(px(1200.0), px(720.0)),
                 cx,
             ))),
-            window_min_size: Some(size(px(720.0), px(420.0))),
+            window_min_size: Some(size(px(720.0), px(520.0))),
             titlebar: Some(TitlebarOptions {
                 title: Some(text::TITLE.into()),
+                // The top row is where Windows would write the title.
+                appears_transparent: true,
                 ..TitlebarOptions::default()
             }),
             window_background: if has_mica {
@@ -226,30 +232,25 @@ impl Feed {
 
 pub(crate) struct TaskManager {
     pub(crate) page: Page,
-    /// Whether the names of the pages are shown where there is room for them.
-    pub(crate) nav_open: bool,
-    pub(crate) nav_focus: FocusHandle,
     has_mica: bool,
-    /// What the page about the machine shows in large.
-    pub(crate) chosen: Series,
-    pub(crate) cards_focus: FocusHandle,
-    pub(crate) cards_scroll: ScrollHandle,
-    pub(crate) part_focus: FocusHandle,
-    pub(crate) part_scroll: ScrollHandle,
-    startup: Entity<StartupPage>,
+    /// The part of the machine that the panel shows in large.
+    pub(crate) chosen: Tile,
+    /// Around everything in the panel.
+    pub(crate) panel_focus: FocusHandle,
+    pub(crate) body_focus: FocusHandle,
+    pub(crate) body_scroll: ScrollHandle,
+    pub(crate) startup: Entity<StartupPage>,
     collector: Collector,
     pub(crate) table: Table,
     pub(crate) history: History,
     /// When the snapshot in `table` was taken, by the clock of the source.
     pub(crate) taken: Duration,
     /// The number of the snapshot in `table`. 0 before the first.
-    shown: u64,
+    pub(crate) shown: u64,
     shown_at: Option<Instant>,
     /// Why there is no newer snapshot, if there is a reason.
     problem: Option<Arc<SourceError>>,
     pub(crate) rhythm: Rhythm,
-    /// What it was before the pause.
-    rhythm_before: Rhythm,
     /// Minimised windows need no numbers.
     visibility: WindowVisibility,
     /// Age of the snapshot in seconds, once it is too old.
@@ -273,8 +274,8 @@ pub(crate) struct TaskManager {
     pub(crate) question: Question,
     pub(crate) menu: Option<Menu>,
     pub(crate) menu_focus: FocusHandle,
-    filter: Entity<TextInput>,
-    /// Shared with the other pages.
+    pub(crate) filter: Entity<TextInput>,
+    /// Shared with the startup apps.
     pub(crate) icons: Rc<RefCell<Icons>>,
     pub(crate) scroll: UniformListScrollHandle,
     pub(crate) list_focus: FocusHandle,
@@ -348,14 +349,11 @@ impl TaskManager {
         });
         Self {
             page: Page::Processes,
-            nav_open: true,
-            nav_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             has_mica: false,
-            chosen: Series::Cpu,
-            cards_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            cards_scroll: ScrollHandle::new(),
-            part_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            part_scroll: ScrollHandle::new(),
+            chosen: Tile::Cpu,
+            panel_focus: cx.focus_handle(),
+            body_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            body_scroll: ScrollHandle::new(),
             startup,
             collector,
             table: Table::new(),
@@ -378,7 +376,6 @@ impl TaskManager {
             menu_focus: cx.focus_handle(),
             problem: None,
             rhythm: FIRST_RHYTHM,
-            rhythm_before: FIRST_RHYTHM,
             visibility: WindowVisibility::Visible,
             stale: None,
             aging: Task::ready(()),
@@ -418,21 +415,16 @@ impl TaskManager {
             self.watch_age(cx);
         }
         self.problem = self.collector.error();
-        if self.shows_numbers() {
-            cx.notify();
-        }
+        cx.notify();
     }
 
+    /// Opens a page, and gives the keys to it.
     pub(crate) fn go_to_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        self.page = page;
+        self.set_page(page, cx);
         self.menu = None;
-        self.apply_pace(cx);
-        if page != Page::Startup {
-            self.startup.update(cx, |startup, _| startup.close());
-        }
         match page {
             Page::Processes => window.focus(&self.list_focus, cx),
-            Page::Performance => window.focus(&self.cards_focus, cx),
+            Page::Performance => window.focus(&self.body_focus, cx),
             Page::Startup => self
                 .startup
                 .update(cx, |startup, cx| startup.open(window, cx)),
@@ -440,34 +432,23 @@ impl TaskManager {
         cx.notify();
     }
 
-    /// Gives the keys to the page.
-    pub(crate) fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.page {
-            Page::Processes => window.focus(&self.list_focus, cx),
-            Page::Performance => window.focus(&self.cards_focus, cx),
-            Page::Startup => self
-                .startup
-                .update(cx, |startup, cx| startup.go_to_list(window, cx)),
+    /// Opens a page. The keys stay where they are.
+    pub(crate) fn set_page(&mut self, next: Page, cx: &mut Context<Self>) {
+        if self.page == Page::Startup && next != Page::Startup {
+            self.startup.update(cx, |startup, _| startup.close());
         }
+        self.page = next;
     }
 
     pub(crate) fn set_rhythm(&mut self, rhythm: Rhythm, cx: &mut Context<Self>) {
-        if self.rhythm != Rhythm::Paused {
-            self.rhythm_before = self.rhythm;
-        }
         self.rhythm = rhythm;
         self.apply_pace(cx);
         cx.notify();
     }
 
-    /// Whether the page is about processes or the machine.
-    fn shows_numbers(&self) -> bool {
-        self.page != Page::Startup
-    }
-
     fn pace(&self) -> Pace {
         // Numbers that nobody sees cost as much as others.
-        if self.visibility.is_visible() && self.shows_numbers() {
+        if self.visibility.is_visible() {
             self.rhythm.pace()
         } else {
             Pace::Paused
@@ -530,151 +511,68 @@ impl TaskManager {
         })
     }
 
-    /// Why the numbers stand still, for the page without the buttons that say so.
-    fn render_pause(
-        &self,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        (self.rhythm == Rhythm::Paused).then(|| {
-            div()
-                .id("paused")
-                .debug_selector(|| "paused".into())
-                .role(Role::Status)
-                .aria_label(text::IS_PAUSED)
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_5()
-                .py_1()
-                .bg(theme.warning)
-                .child(text::IS_PAUSED)
-                .child(
-                    button("go-on", text::GO_ON, theme)
-                        .debug_selector(|| "go-on".into())
-                        .px_3()
-                        .border_color(theme.border)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.set_rhythm(this.rhythm_before, cx);
-                            // The button is gone.
-                            window.focus(&this.list_focus, cx);
-                        }))
-                        .child(text::GO_ON),
-                )
-        })
+    /// Whether the numbers are on the screen, and not a message in their place.
+    pub(crate) fn shows_numbers(&self) -> bool {
+        let is_unsupported = matches!(
+            self.problem.as_deref(),
+            Some(SourceError::Unsupported { .. })
+        );
+        self.shown > 0 && !is_unsupported
     }
 
-    fn render_title(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let layouts = [Layout::Apps, Layout::Tree, Layout::Flat].map(|layout| {
-            option(text::layout(layout), self.table.layout() == layout, theme)
-                .debug_selector(|| format!("layout-{layout:?}"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.table.set_layout(layout);
-                    cx.notify();
-                }))
-        });
-        let subject = self.table.subject();
-        let has_path = subject.as_ref().is_some_and(|one| one.path.is_some());
-        // Always there, so that the table stays where it is when a line is selected.
-        let act = |id, picture, verb, is_possible: bool, why_not: &'static str| {
-            command(id, picture, text::verb(verb), theme)
-                .when(!is_possible, |button| {
-                    button
-                        .aria_description(why_not)
-                        .text_color(theme.muted)
-                        .opacity(0.5)
-                        .cursor_default()
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if is_possible {
-                        this.act_on_selected(verb, window, cx);
-                    }
-                }))
-        };
-        title_row(text::PROCESSES, theme)
-            .child(div().w(px(250.0)).child(self.filter.clone()))
-            .child(choice(layouts, theme))
-            .child(act(
-                "close",
-                Glyph::Cancel,
-                Verb::Close,
-                subject.is_some(),
-                text::NO_LINE_SELECTED,
-            ))
-            .child(act(
-                "locate",
-                Glyph::FolderOpen,
-                Verb::Locate,
-                has_path,
-                text::NO_PATH,
-            ))
-    }
-
-    /// The page, without the column at the left.
-    fn render_page(
+    /// Between the tiles and the bottom row: the table, or why there is none, and the panel.
+    fn render_middle(
         &self,
         theme: Theme,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let page = div()
+        let panel = self.render_panel(theme, cx);
+        let taken = if panel.is_some() {
+            PANEL_WIDTH
+        } else {
+            px(0.0)
+        };
+        let content = if self.shows_numbers() {
+            let width = window.viewport_size().width - taken;
+            self.render_list(width, theme, cx).into_any_element()
+        } else {
+            // Numbers that may be wrong are worse than none.
+            let problem = self.problem.as_deref();
+            message(problem.map_or(text::LOADING.into(), text::problem)).into_any_element()
+        };
+        div()
             .flex_1()
-            .min_w_0()
+            .min_h_0()
             .flex()
-            .flex_col()
             .bg(theme.background)
             .border_t_1()
-            .border_l_1()
             .border_color(theme.border)
-            .rounded_tl(px(8.0));
-        let page = match self.problem.as_deref() {
-            _ if self.page == Page::Startup => page.child(self.startup.clone()),
-            // Numbers that may be wrong are worse than none.
-            Some(problem @ SourceError::Unsupported { .. }) => {
-                page.child(message(text::problem(problem)))
-            }
-            Some(problem) if self.shown == 0 => page.child(message(text::problem(problem))),
-            None if self.shown == 0 => page.child(message(text::LOADING.into())),
-            _ if self.page == Page::Performance => {
-                page.child(self.render_performance(theme, window, cx))
-            }
-            _ => page
-                .child(self.render_title(theme, cx))
-                .children(self.render_warning(theme))
-                .children(self.render_pause(theme, cx))
-                .child(self.render_list(theme, cx))
-                .children(self.render_action(theme, cx))
-                .child(self.render_details(theme)),
-        };
-        page.children(self.render_restart(theme, cx))
-    }
-
-    /// Whether the table is on the screen, and not a message in its place.
-    fn shows_table(&self) -> bool {
-        let is_unsupported = matches!(
-            self.problem.as_deref(),
-            Some(SourceError::Unsupported { .. })
-        );
-        self.page == Page::Processes && self.shown > 0 && !is_unsupported
+            .child(content)
+            .children(panel)
     }
 }
 
 impl Render for TaskManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window.appearance());
-        // The button is not there in a narrow window, and must not take the keys with it.
-        if !nav::has_room(window) && self.nav_focus.is_focused(window) {
-            self.focus_page(window, cx);
-        }
+        self.settle_panel(window, cx);
         // Here, because everything that can change the selection ends in a new frame.
         if self.page == Page::Processes {
             self.read_details(cx);
         }
+        let question = self
+            .render_question(theme, cx)
+            .filter(|_| self.shows_numbers());
+        let startup_menu = (self.page == Page::Startup).then(|| {
+            let startup = self.startup.clone();
+            startup.update(cx, |startup, cx| startup.render_menu(theme, cx))
+        });
         div()
             .relative()
             .size_full()
             .flex()
+            .flex_col()
             .when(!self.has_mica, |view| view.bg(theme.window))
             .text_color(theme.text)
             .font_family("Segoe UI")
@@ -687,29 +585,12 @@ impl Render for TaskManager {
                 }
             }))
             .on_action(cx.listener(|this, _: &GoToFilter, window, cx| {
-                if this.page == Page::Startup {
-                    this.startup
-                        .update(cx, |startup, cx| startup.go_to_filter(window, cx));
-                    return;
-                }
-                if this.page == Page::Processes {
-                    window.focus(&this.filter.focus_handle(cx), cx);
-                }
+                window.focus(&this.filter.focus_handle(cx), cx);
             }))
             .on_action(cx.listener(|this, _: &GoToList, window, cx| {
-                if this.page == Page::Startup {
-                    this.startup
-                        .update(cx, |startup, cx| startup.go_to_list(window, cx));
-                    return;
-                }
                 window.focus(&this.list_focus, cx);
             }))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                if this.page == Page::Startup {
-                    this.startup
-                        .update(cx, |startup, cx| startup.escape(window, cx));
-                    return;
-                }
                 let cleared = this
                     .filter
                     .update(cx, |filter, cx| filter.clear(window, cx));
@@ -717,23 +598,37 @@ impl Render for TaskManager {
                     window.focus(&this.list_focus, cx);
                 }
             }))
-            .child(self.render_nav(theme, window, cx))
-            .child(self.render_page(theme, window, cx))
-            // These cover the whole window.
-            .when(self.shows_table(), |view| {
-                view.children(self.render_menu(theme, cx))
-                    .children(self.render_question(theme, cx))
+            .child(self.render_top(theme, cx))
+            .when(self.shows_numbers(), |view| {
+                view.child(self.render_tiles(theme, cx))
+                    .children(self.render_warning(theme))
             })
+            .child(self.render_middle(theme, window, cx))
+            .children(self.render_action(theme, cx))
+            .children(self.render_restart(theme, cx))
+            .child(self.render_bottom(theme, cx))
+            // These cover the whole window.
+            .when(self.shows_numbers(), |view| {
+                view.children(self.render_menu(theme, cx))
+            })
+            .children(startup_menu.flatten())
+            .when_some(question, |view, question| {
+                view.child(question).child(Self::render_grip())
+            })
+            // Above everything: the window can always be closed.
+            .child(Self::render_controls(theme, window))
     }
 }
 
-/// Shown in place of everything else.
+/// Shown in place of the table.
 fn message(text: String) -> impl IntoElement {
     div()
         .id("message")
         .debug_selector(|| "message".into())
         .role(Role::Status)
         .aria_label(text.clone())
+        .flex_1()
+        .min_w_0()
         .p_4()
         .child(text)
 }

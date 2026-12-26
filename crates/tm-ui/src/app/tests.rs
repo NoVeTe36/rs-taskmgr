@@ -386,13 +386,6 @@ impl<'a> Test<'a> {
             .center()
     }
 
-    /// Its buttons are on the page about the machine.
-    fn set_rhythm(&mut self, selector: &'static str) {
-        self.click("page-Performance");
-        self.click(selector);
-        self.click("page-Processes");
-    }
-
     fn click(&mut self, selector: &'static str) {
         let position = self.center(selector);
         self.cx.simulate_click(position, Modifiers::default());
@@ -597,7 +590,7 @@ fn minimising_pauses_sampling(cx: &mut TestAppContext) {
 #[gpui::test]
 fn restoring_keeps_a_chosen_pause(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
-    test.set_rhythm("rhythm-Paused");
+    test.click("rhythm-Paused");
     test.cx.simulate_visibility_change(WindowVisibility::Hidden);
     test.cx
         .simulate_visibility_change(WindowVisibility::Visible);
@@ -606,7 +599,7 @@ fn restoring_keeps_a_chosen_pause(cx: &mut TestAppContext) {
     let before = test.world.samples();
     thread::sleep(QUIET);
     assert_eq!(test.world.samples(), before);
-    test.set_rhythm("rhythm-Second");
+    test.click("rhythm-Second");
     thread::sleep(QUIET);
     assert!(test.world.samples() > before);
 }
@@ -633,7 +626,7 @@ fn says_how_old_the_numbers_are(cx: &mut TestAppContext) {
     assert_eq!(stale(&test), Some(7));
     assert!(test.cx.debug_bounds("warning").is_some());
 
-    test.set_rhythm("rhythm-Paused");
+    test.click("rhythm-Paused");
     advance(&mut test, Duration::from_secs(60));
     assert_eq!(stale(&test), None);
     assert!(test.cx.debug_bounds("warning").is_none());
@@ -654,11 +647,11 @@ fn age_goes_on_while_the_window_is_hidden(cx: &mut TestAppContext) {
     test.cx.run_until_parked();
     assert_eq!(stale(&test), Some(360));
 
-    test.set_rhythm("rhythm-Paused");
+    test.click("rhythm-Paused");
     advance(&mut test, Duration::from_secs(40));
     assert_eq!(stale(&test), None);
     // After a pause, the source gets as long as after any other snapshot.
-    test.set_rhythm("rhythm-Second");
+    test.click("rhythm-Second");
     advance(&mut test, Duration::from_secs(2));
     assert_eq!(stale(&test), None);
     advance(&mut test, Duration::from_secs(1));
@@ -1338,9 +1331,9 @@ fn refused_action_offers_the_whole_app_with_rights(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn shield_opens_the_page_that_is_shown(cx: &mut TestAppContext) {
+fn shield_opens_the_panel_that_is_shown(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
-    test.click("page-Performance");
+    test.click("tile-Cpu");
     test.click("restart-elevated");
     let windows = test.windows.clone();
     test.wait_until(|_| !windows.asked().is_empty());
@@ -1366,7 +1359,7 @@ fn windows_asks_once_however_often_the_shield_is_pressed(cx: &mut TestAppContext
     test.click("restart-elevated");
     assert!(test.cx.debug_bounds("restart").is_some());
     // The window goes on in the meantime.
-    test.click("page-Startup");
+    test.click("startup");
     assert!(test.cx.debug_bounds("restart").is_some());
     drop(hanging);
     test.wait_until(|_| !windows.asked().is_empty());
@@ -1389,18 +1382,18 @@ fn saying_no_to_windows_changes_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn rights_that_cannot_be_had_are_told_on_every_page(cx: &mut TestAppContext) {
+fn rights_that_cannot_be_had_are_told_with_every_panel(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
     let error = ElevateError::Windows {
         call: "ShellExecuteExW",
         code: 5,
     };
     *test.windows.answer.lock().unwrap() = Err(error.clone());
-    test.click("page-Performance");
+    test.click("tile-Cpu");
     test.click("restart-elevated");
     let failed = Restart::Failed(error);
     test.wait_until(|view| view.restart.as_ref() == Some(&failed));
-    for page in ["page-Performance", "page-Startup", "page-Processes"] {
+    for page in ["tile-Memory", "startup", "panel-close"] {
         test.click(page);
         assert!(test.cx.debug_bounds("restart").is_some(), "{page}");
     }

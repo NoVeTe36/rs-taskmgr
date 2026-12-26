@@ -79,6 +79,11 @@ impl Menu {
 }
 
 impl Menu {
+    fn show_priorities(&mut self) {
+        self.entries = PRIORITIES.map(|p| Entry::Act(Verb::Prioritise(p))).into();
+        self.current = None;
+    }
+
     /// Whether the entry is how things are now.
     fn is_set(&self, entry: Entry) -> bool {
         matches!(
@@ -124,6 +129,19 @@ impl TaskManager {
         });
         window.focus(&self.menu_focus, cx);
         cx.notify();
+    }
+
+    /// The same menu, one step further.
+    pub(crate) fn open_priorities(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu(position, window, cx);
+        if let Some(menu) = &mut self.menu {
+            menu.show_priorities();
+        }
     }
 
     fn read_priority(&self, target: &Target, cx: &mut Context<Self>) -> Task<()> {
@@ -172,8 +190,7 @@ impl TaskManager {
         let verb = match entry {
             Entry::Act(verb) => verb,
             Entry::Priorities => {
-                menu.entries = PRIORITIES.map(|p| Entry::Act(Verb::Prioritise(p))).into();
-                menu.current = None;
+                menu.show_priorities();
                 cx.notify();
                 return;
             }
@@ -183,10 +200,7 @@ impl TaskManager {
                 return;
             }
         };
-        let mut subject = menu.subject.clone();
-        if let (Verb::EndTree, Target::Process(root)) = (verb, &subject.target) {
-            subject.target = Target::Tree(*root);
-        }
+        let subject = menu.subject.clone();
         self.menu = None;
         window.focus(&self.list_focus, cx);
         self.act(verb, &subject, window, cx);
