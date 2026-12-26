@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tm_core::{Differ, LONGEST_GAP, RawSample, Snapshot};
+use tm_core::{Differ, RawSample, Snapshot};
 
 use crate::source::{OpenSource, SourceError, SystemSource};
 
@@ -14,14 +14,15 @@ pub const WARM_UP: Duration = Duration::from_millis(250);
 
 /// Keeps a mistaken pace from using a whole core.
 const SHORTEST_REST: Duration = Duration::from_millis(10);
-/// Far enough below [`LONGEST_GAP`] that a slow sample does not cost the rates.
-const LONGEST_REST: Duration = Duration::from_secs(LONGEST_GAP.as_secs() / 2);
+/// Far enough below [`LONGEST_GAP`](tm_core::LONGEST_GAP) that a slow sample does not cost the
+/// rates.
+const LONGEST_REST: Duration = Duration::from_secs(5);
 
 /// How often to sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pace {
-    /// The rest between two samples, from 10 ms to half of [`LONGEST_GAP`]. Anything else is
-    /// brought into that range.
+    /// The rest between two samples, from 10 ms to 5 seconds. Anything else is brought into that
+    /// range.
     Every(Duration),
     Paused,
 }
@@ -95,7 +96,7 @@ impl Shared {
 enum Rest {
     /// There is no starting point yet.
     None,
-    /// There is one, but no rates.
+    /// There is one, but no rates of this moment.
     WarmUp,
     Full,
 }
@@ -173,7 +174,7 @@ struct Sampler<'a> {
     output: &'a Output,
     differ: Differ,
     sample: RawSample,
-    /// The next sample is only a starting point, without rates.
+    /// The next sample has no rates, or the average of a pause: another one follows soon.
     is_warming_up: bool,
 }
 
@@ -193,7 +194,6 @@ impl Sampler<'_> {
             match received {
                 Ok(new) => {
                     if pace == Pace::Paused && new != Pace::Paused {
-                        self.differ.reset();
                         self.is_warming_up = true;
                         rest = Rest::None;
                     }

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::folded::Folded;
+use crate::history::HISTORY;
 use crate::sample::{
     ProcessKey, RawAdapter, RawCore, RawDisk, RawGpu, RawProcess, RawSample, SERVICES,
 };
@@ -14,8 +15,9 @@ use crate::tree::find_parents;
 /// Runs the services that come with Windows.
 const SERVICE_HOST: &str = "svchost.exe";
 
-/// Samples further apart than this give no rates: the computer was probably asleep between them.
-pub const LONGEST_GAP: Duration = Duration::from_secs(10);
+/// Samples further apart than this give no rates. A shorter pause gives the average since then, so
+/// that the charts have no gap: the sample before a longer one is not on them any more.
+pub const LONGEST_GAP: Duration = HISTORY;
 
 /// Compares each sample with the one before it.
 #[derive(Debug, Default)]
@@ -85,12 +87,6 @@ impl Differ {
             system,
             change,
         }
-    }
-
-    /// Makes the next sample a new starting point, without rates. `seq` and the list of changes
-    /// carry on.
-    pub fn reset(&mut self) {
-        self.has_baseline = false;
     }
 
     /// Time since the previous sample, if rates can be worked out from it.
@@ -460,17 +456,24 @@ mod tests {
     }
 
     #[test]
-    fn disks_are_there_right_after_a_pause() {
+    fn disks_are_there_right_after_a_long_sleep() {
         let with_disk = |at| {
             let mut sample = sample(at, vec![]);
             sample.system.disks = Some(vec![RawDisk::default()]);
             sample
         };
-        let mut differ = Differ::default();
-        differ.advance(&mut with_disk(1));
-        differ.reset();
-        let disks = differ.advance(&mut with_disk(2)).system.disks;
+        let disks = last([with_disk(1), with_disk(2 + LONGEST_GAP.as_secs())])
+            .system
+            .disks;
         assert_eq!(disks, Some(vec![DiskRow { id: 0, rate: None }]));
+    }
+
+    #[test]
+    fn pause_within_the_chart_gives_the_average() {
+        let mut busy = process(4, 1);
+        busy.cpu_time = 20 * SECOND;
+        let snapshot = last([sample(1, vec![process(4, 1)]), sample(41, vec![busy])]);
+        assert_eq!(snapshot.processes[0].cpu_percent, Some(12.5));
     }
 
     #[test]
@@ -637,23 +640,6 @@ mod tests {
             snapshot.processes[1].parent,
             Some(snapshot.processes[0].key)
         );
-    }
-
-    #[test]
-    fn reset_drops_rates_once_but_keeps_changes_right() {
-        let mut differ = Differ::new();
-        differ.advance(&mut sample(1, vec![process(4, 1), process(8, 1)]));
-        differ.reset();
-        let after_reset = differ.advance(&mut sample(2, vec![process(4, 1)]));
-        assert_eq!(after_reset.seq, 2);
-        assert_eq!(after_reset.processes[0].cpu_percent, None);
-        assert!(after_reset.change.added.is_empty());
-        assert_eq!(
-            after_reset.change.removed,
-            [ProcessKey { pid: 8, created: 1 }]
-        );
-        let next = differ.advance(&mut sample(3, vec![process(4, 1)]));
-        assert_eq!(next.processes[0].cpu_percent, Some(0.0));
     }
 
     #[test]
