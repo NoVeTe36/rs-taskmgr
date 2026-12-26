@@ -1,8 +1,8 @@
-# Starts the program on the CI desktop, takes a picture of each page, and closes it like a user would.
+﻿# Starts the program on the CI desktop, takes a picture of it and of the startup apps, and closes it like a user would.
 param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Out | Out-Null
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 
 function Save-Screen([string]$Path) {
     $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -13,19 +13,33 @@ function Save-Screen([string]$Path) {
     $graphics.Dispose(); $image.Dispose()
 }
 
+function Press-Button([string]$Name) {
+    $automation = [System.Windows.Automation.AutomationElement]
+    $byName = New-Object System.Windows.Automation.PropertyCondition($automation::NameProperty, $Name)
+    # The first question makes the window describe itself, which takes a moment.
+    foreach ($try in 1..20) {
+        $button = $automation::FromHandle($window).FindFirst('Descendants', $byName)
+        if ($button) {
+            # One that stays pressed is a switch for Windows.
+            $pattern = $null
+            if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $pattern.Invoke() }
+            else { $button.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle() }
+            return
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    throw "no button '$Name'"
+}
+
 $app = Start-Process $Exe -PassThru
 try {
     Start-Sleep 10
     Save-Screen "$Out/start.png"
-    # To the filter, back to the last button in the column of pages, and press that.
-    (New-Object -ComObject WScript.Shell).AppActivate($app.Id) | Out-Null
-    [System.Windows.Forms.SendKeys]::SendWait('^f+{TAB}{ENTER}')
+    $app.Refresh()
+    $window = $app.MainWindowHandle
+    Press-Button 'Khởi động cùng Windows'
     Start-Sleep 3
     Save-Screen "$Out/startup.png"
-    # And to the button above it.
-    [System.Windows.Forms.SendKeys]::SendWait('^f+{TAB}+{TAB}{ENTER}')
-    Start-Sleep 5
-    Save-Screen "$Out/performance.png"
 
     $app.Refresh()
     if ($app.HasExited) { throw "the program stopped with exit code $($app.ExitCode)" }
