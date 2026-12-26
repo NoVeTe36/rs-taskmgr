@@ -70,8 +70,9 @@ target/release/rs-taskmgr.exe
 ## Speed
 
 On a laptop with a Core i5 of the 11th generation and a 144 Hz screen, the window takes about 22 MB of memory
-and, at a pace of 1 second, about 0.2 % of the machine's processor time. Three goals are missed: the start, the
-processor time while minimised, and the number of handles after 10 minutes. All numbers, and how to measure them
+and, at a pace of 1 second, about 0.4 % of the machine's processor time. Four goals are missed: the start, which
+takes about half a second, and the processor time at that pace, while minimised and while paused.
+All numbers, and how to measure them
 yourself: [docs/performance.md](docs/performance.md).
 
 ## Crates
