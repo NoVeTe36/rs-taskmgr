@@ -75,6 +75,7 @@ fn rows(count: u32) -> Vec<ProcessRow> {
             folded: Folded::new(&name, Some(&path)).into(),
             name: name.into(),
             image_path: Some(path.into()),
+            is_service: false,
             cpu_percent: Some(random.below(1000) as f32 / 10.0),
             working_set: random.below(1 << 30),
             private_bytes: random.below(1 << 30),

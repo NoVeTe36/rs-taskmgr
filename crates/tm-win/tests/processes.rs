@@ -13,6 +13,7 @@ use tm_core::{ProcessKey, RawProcess, RawSample};
 use tm_win::{WindowsDetails, WindowsSource};
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
     CREATE_SUSPENDED, GetCurrentProcess, GetProcessHandleCount, GetProcessIoCounters,
     GetProcessTimes, IO_COUNTERS,
@@ -114,6 +115,10 @@ fn child_matches_documented_apis() {
     let path = process.image_path.as_ref().unwrap();
     assert!(path.eq_ignore_ascii_case(program), "{path:?}");
     assert_eq!(process.parent_pid, std::process::id());
+    let mut session = u32::MAX;
+    // SAFETY: `session` is live.
+    unsafe { ProcessIdToSessionId(process.key.pid, &mut session) }.unwrap();
+    assert_eq!(process.session, session);
 
     let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
     let size = size_of_val(&memory) as u32;

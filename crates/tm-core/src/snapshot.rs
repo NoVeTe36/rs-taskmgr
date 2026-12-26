@@ -13,6 +13,8 @@ pub struct ProcessRow {
     pub parent: Option<ProcessKey>,
     pub name: Arc<OsStr>,
     pub image_path: Option<Arc<OsStr>>,
+    /// Whether it is a service of Windows, or runs in the background where the services do.
+    pub is_service: bool,
     pub folded: Arc<Folded>,
     /// 100 is every core busy. Always `None` for the idle process: its time is not load.
     pub cpu_percent: Option<f32>,

@@ -96,6 +96,7 @@ mod tests {
             parent: None,
             name: OsStr::new(name).into(),
             image_path: path.map(|path| OsStr::new(path).into()),
+            is_service: false,
             folded: Folded::new(OsStr::new(name), path.map(OsStr::new)).into(),
             cpu_percent: None,
             working_set: 10,

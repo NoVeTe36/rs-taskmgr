@@ -50,6 +50,7 @@ impl ProcessReader {
                 parent_pid: numbers.parent_pid,
                 name: identity.name.clone(),
                 image_path: identity.image_path.clone(),
+                session: numbers.session,
                 cpu_time: numbers.cpu_time,
                 working_set: numbers.working_set,
                 private_bytes: numbers.private_bytes,

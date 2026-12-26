@@ -13,6 +13,7 @@ const IMAGE_NAME_LENGTH: usize = 56;
 const IMAGE_NAME_BUFFER: usize = 64;
 const UNIQUE_PROCESS_ID: usize = 80;
 const INHERITED_FROM_UNIQUE_PROCESS_ID: usize = 88;
+const SESSION_ID: usize = 100;
 const WORKING_SET_SIZE: usize = 144;
 const PRIVATE_PAGE_COUNT: usize = 200;
 const READ_TRANSFER_COUNT: usize = 232;
@@ -44,6 +45,7 @@ pub(crate) struct RawProcessNumbers {
     pub pid: u32,
     pub created: u64,
     pub parent_pid: u32,
+    pub session: u32,
     pub cpu_time: u64,
     pub working_set: u64,
     pub private_bytes: u64,
@@ -124,6 +126,7 @@ fn entry(
         pid: number(fields, UNIQUE_PROCESS_ID) as u32,
         created: number(fields, CREATE_TIME),
         parent_pid: number(fields, INHERITED_FROM_UNIQUE_PROCESS_ID) as u32,
+        session: number(fields, SESSION_ID) as u32,
         cpu_time: number(fields, USER_TIME).saturating_add(number(fields, KERNEL_TIME)),
         working_set: number(fields, WORKING_SET_SIZE),
         // Bytes, whatever its Windows name says.
@@ -203,6 +206,7 @@ mod tests {
             (USER_TIME, 20),
             (KERNEL_TIME, 300),
             (INHERITED_FROM_UNIQUE_PROCESS_ID, 4),
+            (SESSION_ID, 9),
             (WORKING_SET_SIZE, 5),
             (PRIVATE_PAGE_COUNT, 6),
             (READ_TRANSFER_COUNT, 7),
@@ -218,6 +222,7 @@ mod tests {
                 pid: 100,
                 created: 1,
                 parent_pid: 4,
+                session: 9,
                 cpu_time: 320,
                 working_set: 5,
                 private_bytes: 6,

@@ -3,11 +3,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::folded::Folded;
-use crate::sample::{ProcessKey, RawAdapter, RawCore, RawDisk, RawGpu, RawProcess, RawSample};
+use crate::sample::{
+    ProcessKey, RawAdapter, RawCore, RawDisk, RawGpu, RawProcess, RawSample, SERVICES,
+};
 use crate::snapshot::{
     Change, DiskRate, DiskRow, GpuLoad, NetworkRate, ProcessRow, Snapshot, SystemRow,
 };
 use crate::tree::find_parents;
+
+/// Runs the services that come with Windows.
+const SERVICE_HOST: &str = "svchost.exe";
 
 /// Samples further apart than this give no rates: the computer was probably asleep between them.
 pub const LONGEST_GAP: Duration = Duration::from_secs(10);
@@ -136,6 +141,8 @@ fn process_row(
         parent: None,
         name: now.name.clone(),
         image_path: now.image_path.clone(),
+        // Some services of Windows run once for each user, in the session of that user.
+        is_service: now.session == SERVICES || now.name.eq_ignore_ascii_case(SERVICE_HOST),
         folded,
         cpu_percent: compared.filter(|_| has_load).map(|(before, elapsed)| {
             let available = elapsed.as_nanos() as u64 / 100 * cores as u64;
@@ -246,6 +253,7 @@ mod tests {
             parent_pid: 0,
             name: OsStr::new("a.exe").into(),
             image_path: None,
+            session: 1,
             cpu_time: 0,
             working_set: 0,
             private_bytes: 0,
@@ -560,6 +568,30 @@ mod tests {
         let snapshot = last([sample(1, vec![process(0, 0)]), sample(2, vec![idle])]);
         assert_eq!(snapshot.processes[0].cpu_percent, None);
         assert_eq!(snapshot.processes[0].io_per_sec, Some(0));
+    }
+
+    #[test]
+    fn services_are_known_by_session_or_host() {
+        let named = |pid, session, name: &str| RawProcess {
+            session,
+            name: OsStr::new(name).into(),
+            ..process(pid, 1)
+        };
+        let mut sample = sample(
+            1,
+            vec![
+                named(8, 0, "vendor.exe"),
+                named(12, 1, "SvcHost.exe"),
+                named(16, 1, "a.exe"),
+            ],
+        );
+        let snapshot = Differ::new().advance(&mut sample);
+        let found: Vec<_> = snapshot
+            .processes
+            .iter()
+            .map(|row| row.is_service)
+            .collect();
+        assert_eq!(found, [true, true, false]);
     }
 
     #[test]

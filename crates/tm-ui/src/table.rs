@@ -568,6 +568,7 @@ mod tests {
             }),
             name: name.into(),
             image_path: None,
+            is_service: false,
             folded: Folded::new(name, None).into(),
             cpu_percent: Some(cpu),
             working_set: 1 << 20,

@@ -87,6 +87,7 @@ fn process(pid: u32, parent_pid: u32, name: &str, working_set: u64) -> RawProces
         parent_pid,
         name: OsStr::new(name).into(),
         image_path: None,
+        session: 1,
         cpu_time: 0,
         working_set,
         private_bytes: 0,
@@ -1221,6 +1222,97 @@ fn process_that_ended_meanwhile_is_no_problem(cx: &mut TestAppContext) {
     test.cx.simulate_keystrokes("shift-delete");
     answer(&mut test, "enter");
     test.wait_until(|view| state(view) == Some(&State::Done));
+}
+
+/// Three services of the same name, and an app of which one process is a service.
+fn services(test: &mut Test) {
+    apps(test);
+    let service = |pid, name, working_set| RawProcess {
+        session: 0,
+        ..process(pid, 0, name, working_set)
+    };
+    test.change(vec![
+        service(1, "svchost.exe", 3000),
+        service(2, "svchost.exe", 2000),
+        service(3, "svchost.exe", 1000),
+        service(5, "driver.exe", 20),
+        process(6, 5, "driver.exe", 10),
+    ]);
+}
+
+#[gpui::test]
+fn many_services_are_never_stopped_at_once(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    services(&mut test);
+    for keys in ["delete", "shift-delete"] {
+        test.click("row-0");
+        test.cx.simulate_keystrokes(keys);
+        assert!(test.cx.debug_bounds("question").is_none(), "{keys}");
+        let refused = Some(State::ManyServices);
+        let now = test.view.read_with(test.cx, |view, _| state(view).cloned());
+        assert_eq!(now, refused, "{keys}");
+    }
+    right_click(&mut test, "row-0");
+    choose(&mut test, "Tạm dừng");
+    assert!(test.cx.debug_bounds("question").is_none());
+    thread::sleep(QUIET);
+    test.cx.run_until_parked();
+    assert_eq!(test.control.calls(), []);
+}
+
+#[gpui::test]
+fn tree_with_many_services_is_left_alone(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    let mut tree = three();
+    tree[1].session = 0;
+    tree[2].session = 0;
+    // What `change` waits for.
+    tree[0].working_set += 1;
+    test.change(tree);
+    right_click(&mut test, "row-0");
+    choose(&mut test, "Dừng cả cây");
+    let state = test.view.read_with(test.cx, |view, _| state(view).cloned());
+    assert_eq!(state, Some(State::ManyServices));
+    assert_eq!(test.control.calls(), []);
+}
+
+#[gpui::test]
+fn enter_does_not_stop_a_service(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    services(&mut test);
+    test.click("row-1");
+    test.cx.simulate_keystrokes("shift-delete");
+    assert!(test.cx.debug_bounds("question").is_some());
+    answer(&mut test, "enter");
+    assert!(test.cx.debug_bounds("question").is_none());
+    thread::sleep(QUIET);
+    test.cx.run_until_parked();
+    assert_eq!(test.control.calls(), []);
+
+    test.click("row-1");
+    test.cx.simulate_keystrokes("shift-delete");
+    test.click("yes");
+    test.wait_until(|view| state(view) == Some(&State::Done));
+    assert_eq!(test.control.calls().len(), 2);
+}
+
+/// A few refusals must not look as if the others had been stopped.
+#[gpui::test]
+fn closing_without_windows_never_says_that_it_worked(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    apps(&mut test);
+    test.control.without_window.lock().unwrap().extend([1, 2]);
+    let refusal = (3, ControlError::Critical);
+    test.control.refusals.lock().unwrap().extend([refusal]);
+    test.click("row-0");
+    test.cx.simulate_keystrokes("delete");
+    test.wait_until(|view| state(view) == Some(&State::Asking));
+    assert!(
+        test.control
+            .calls()
+            .iter()
+            .all(|(verb, _)| *verb == "close")
+    );
 }
 
 /// Refuses to end the largest process, as Windows does without administrator rights.

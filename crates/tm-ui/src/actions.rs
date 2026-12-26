@@ -12,7 +12,7 @@ use std::time::Duration;
 use async_channel::Receiver;
 use gpui::{AnyElement, AsyncApp, AsyncWindowContext, Context, Task, Window, prelude::*};
 use tm_collector::{Closing, ControlError, ElevateError, Left, Priority, ProcessControl};
-use tm_core::{ProcessKey, Target, targets};
+use tm_core::{ProcessKey, ProcessRow, Target, targets};
 
 use crate::app::{Page, TaskManager};
 use crate::control::{button, dismiss_button, elevate_button, message_strip};
@@ -28,6 +28,8 @@ const CHECK_EVERY: Duration = Duration::from_millis(500);
 const GOOD_NEWS: Duration = Duration::from_secs(4);
 /// So many unfinished actions wait behind the one that is shown.
 const MOST_EARLIER: usize = 16;
+/// A service can be stopped, but only one at a time: Windows does not go on without most of them.
+const MOST_SERVICES: usize = 1;
 /// Of names in a message.
 const NAME_LIMIT: usize = 60;
 
@@ -71,6 +73,11 @@ impl Verb {
     fn asks(self) -> bool {
         matches!(self, Self::End | Self::EndTree | Self::Suspend)
     }
+
+    /// Whether it can take something away that others need.
+    fn stops(self) -> bool {
+        self.asks() || self == Self::Close
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +94,8 @@ pub enum State {
     NotFound(ControlError),
     /// There is nothing that may be touched: only this program, or the system itself.
     Refused,
+    /// Several services at once, which is hardly ever meant. Nothing was touched.
+    ManyServices,
     /// The thread for it did not start, or stopped halfway.
     Broken,
 }
@@ -100,6 +109,8 @@ pub struct Action {
     /// The processes it is about. For a tree, the first one is the root.
     pub keys: Vec<ProcessKey>,
     pub state: State,
+    /// How many of them are services.
+    pub services: usize,
     path: Option<Arc<OsStr>>,
     names: HashMap<ProcessKey, String>,
     /// Waits for the result. Dropping it stops only the waiting, never the work.
@@ -109,7 +120,10 @@ pub struct Action {
 impl Action {
     /// Whether the user still has to see how it stands, also when another action follows.
     fn is_unfinished(&self) -> bool {
-        !matches!(self.state, State::Asking | State::Done | State::Refused)
+        !matches!(
+            self.state,
+            State::Asking | State::Done | State::Refused | State::ManyServices
+        )
     }
 
     /// Whether it could go on in a program with administrator rights.
@@ -153,6 +167,8 @@ impl TaskManager {
         let target = &subject.target;
         let rows = self.table.rows();
         let keys = targets(rows, target, std::process::id());
+        let is_service = |row: &&ProcessRow| row.is_service && keys.contains(&row.key);
+        let services = rows.iter().filter(is_service).count();
         // Without its root, a tree is several trees.
         let has_root = !matches!(target, Target::Tree(root) if keys.first() != Some(root));
         let names = rows
@@ -164,6 +180,8 @@ impl TaskManager {
             State::Running
         } else if keys.is_empty() || !has_root {
             State::Refused
+        } else if verb.stops() && services > MOST_SERVICES {
+            State::ManyServices
         } else if verb.asks() {
             State::Asking
         } else {
@@ -184,6 +202,7 @@ impl TaskManager {
             name: subject.name.clone(),
             path: subject.path.clone(),
             keys,
+            services,
             state,
             names,
             _waiting: Task::ready(()),
@@ -310,6 +329,8 @@ impl TaskManager {
         };
         let id = action.id;
         match action.state {
+            // Enter must not stop a service that somebody else needs.
+            State::Asking if action.services > 0 => window.focus(&self.question.no, cx),
             State::Asking => window.focus(&self.question.yes, cx),
             State::Running => {
                 let (control, verb) = (self.control.clone(), action.verb);
@@ -355,6 +376,7 @@ impl TaskManager {
             | State::Failed(_)
             | State::NotFound(_)
             | State::Refused
+            | State::ManyServices
             | State::Broken => {}
         }
     }
@@ -507,7 +529,7 @@ fn close(control: &dyn ProcessControl, keys: &[ProcessKey]) -> Outcome {
     }
     if asked {
         Outcome::Asked
-    } else if left.is_empty() && without_window {
+    } else if without_window {
         Outcome::NoWindow
     } else {
         Outcome::Finished(left)
