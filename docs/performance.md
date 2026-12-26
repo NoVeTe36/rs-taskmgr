@@ -17,7 +17,8 @@ A goal that was missed is marked as missed.
 | Sorting and grouping 5,000 processes | 2 ms | 1.5 ms | met |
 | Network connections | 0 | 0 | met |
 
-These numbers are from 2026-12-23, before the window got its present layout. The processor times were read from
+These numbers are from 2026-12-23, before the window got its present layout,
+and have not been measured again since. The processor times were read from
 the clock ticks of Windows, which are coarse for a window that rests, so take them as rough.
 
 Most of the start is the graphics card waking up. The cost while minimised comes from GPUI, which wakes up at
