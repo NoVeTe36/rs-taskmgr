@@ -39,7 +39,9 @@ impl WindowsSource {
         source.sample(&mut sample)?;
         for _ in 0..CHECK_ATTEMPTS {
             let (key, before) = documented()?;
-            source.sample(&mut sample)?;
+            // Without the rest of the machine: the longer this takes, the more often another
+            // thread allocates and frees in between, which neither documented number shows.
+            source.processes.read(&mut sample.processes)?;
             let (_, after) = documented()?;
             let expected = before.min(after).saturating_sub(PRIVATE_BYTES_TOLERANCE)
                 ..=before.max(after).saturating_add(PRIVATE_BYTES_TOLERANCE);

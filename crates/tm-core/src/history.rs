@@ -16,10 +16,14 @@ pub enum Series {
     Memory,
     /// Percent of the time that the disk with this number was busy.
     Disk(u32),
+    /// The same percent of the disk that was busiest just then.
+    BusiestDisk,
     /// Bytes received and sent per second.
     Network,
     /// Percent of the busiest engine of the graphics adapter with this LUID.
     Gpu(u64),
+    /// The same percent of the graphics adapter that was busiest just then.
+    BusiestGpu,
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +70,8 @@ impl Sample {
             Series::Network => self.network,
             Series::Disk(id) => value_of(&self.disks, id),
             Series::Gpu(luid) => value_of(&self.gpus, luid),
+            Series::BusiestDisk => largest_of(&self.disks),
+            Series::BusiestGpu => largest_of(&self.gpus),
         }
     }
 }
@@ -73,6 +79,10 @@ impl Sample {
 fn value_of<Id: PartialEq>(values: &[(Id, f32)], id: Id) -> Option<f32> {
     let of_id = values.iter().find(|(known, _)| *known == id);
     of_id.map(|(_, value)| *value)
+}
+
+fn largest_of<Id>(values: &[(Id, f32)]) -> Option<f32> {
+    values.iter().map(|(_, value)| *value).reduce(f32::max)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -162,6 +172,8 @@ mod tests {
             .map(|(_, value)| value)
             .collect();
         assert_eq!(values, [Some(1.0), None, Some(2.0), Some(3.0)]);
+        let of_disks = history.points(Series::BusiestDisk, seconds(44));
+        assert_eq!(of_disks.filter_map(|(_, value)| value).count(), 0);
     }
 
     #[test]
@@ -218,6 +230,8 @@ mod tests {
         assert_eq!(largest(Series::Gpu(5)), 60.0);
         assert_eq!(largest(Series::Gpu(6)), 0.0);
         assert_eq!(largest(Series::Network), 7.0);
+        assert_eq!(largest(Series::BusiestDisk), 30.0);
+        assert_eq!(largest(Series::BusiestGpu), 60.0);
         assert_eq!(History::default().largest(Series::Cpu, seconds(1)), 0.0);
     }
 }

@@ -5,11 +5,11 @@ use crate::heat::LEVELS;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
-    /// Behind the column at the left, unless Windows draws its own material there.
+    /// Behind the top row, the tiles and the bottom row, unless Windows draws its own material there.
     pub window: Rgba,
-    /// Behind the page.
+    /// Behind the table and the tiles.
     pub background: Rgba,
-    /// Behind menus and strips.
+    /// Behind the panel at the right, menus and strips.
     pub panel: Rgba,
     /// Behind text fields and groups of buttons.
     pub control: Rgba,
@@ -98,9 +98,9 @@ impl Theme {
         match series {
             Series::Cpu => self.cpu,
             Series::Memory => self.memory,
-            Series::Disk(_) => self.disk,
+            Series::Disk(_) | Series::BusiestDisk => self.disk,
             Series::Network => self.network,
-            Series::Gpu(_) => self.gpu,
+            Series::Gpu(_) | Series::BusiestGpu => self.gpu,
         }
     }
 }

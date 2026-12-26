@@ -6,18 +6,22 @@ A native task manager for Windows 11, written in Rust.
 - It runs with the rights of the signed-in user, and as administrator only when asked to.
 - Third-party crates are locked in `Cargo.lock` and checked by `cargo deny check` (`deny.toml`).
 
-The window shows every process with its icon, as apps, as a tree or as a flat list, with a filter,
+Everything is in one window. At the top, a tile for each part of the machine shows its last minute:
+processors, memory, disks, network and graphics adapters. Below is the list of the processes, and at the
+right one panel, for whatever was chosen last: a process, a part of the machine, or the startup apps.
+
+The list shows every process with its icon, as apps, as a tree or as a flat list, with a filter,
 sorting, colours for what uses most, and the path and command line of the selected process. It can close, end, suspend, resume and prioritise a process, and end a whole app or
 tree after a question. It opens with the rights of the user and asks for no more. When Windows refuses
-an action, or at the bottom of the left column at any time, it offers to open again as administrator: Windows
-asks once, the new window comes up on the same page and takes the place of the old one, and from then on nothing
+an action, or in the row at the bottom at any time, it offers to open again as administrator: Windows
+asks once, the new window comes up with the same kind of panel and takes the place of the old one, and from then on nothing
 asks again until it is closed. The refused action is not repeated by itself. It never stops several background
 services at once, such as every `svchost.exe`; for a single one it warns first, and Enter then cancels.
 
-A second page shows the machine: processors, memory, each disk, the network and each graphics adapter,
-with their last minute. How often the numbers are read is chosen there.
+A press on a tile opens its part in large, with each disk and each graphics adapter by itself, and a second
+press closes it. How often the numbers are read is chosen in the row at the bottom.
 
-A third page shows the apps that start with Windows: those in the registry (`Run`) and in the Startup
+"Khởi động" at the top opens the apps that start with Windows: those in the registry (`Run`) and in the Startup
 folders, of this user and of everyone. It turns them on and off the way Windows does, by the value below
 `StartupApproved`, and never changes or deletes the entry, the file or the shortcut. An entry of everyone
 needs the window with administrator rights. Apps from Microsoft Store and scheduled tasks are
@@ -27,10 +31,10 @@ not in the list.
 cargo run --release -p tm-app
 ```
 
-The column at the left goes from page to page. Ctrl+F goes to the filter, Esc empties it and then goes back to the list. Tab reaches every button. In
+Ctrl+F goes to the filter, Esc empties it and then goes back to the list. Tab reaches every button. In
 the list, the arrow keys, Page Up, Page Down, Home and End move the selection, Left and Right close
 and open a line. Delete asks the selected program to close, Shift+Delete ends it at
-once, and the menu key or a right click shows every action. On the page of the startup apps, Space turns
+once, and the menu key or a right click shows every action. Among the startup apps, Space turns
 the selected one on or off, and F5 reads the list again.
 
 | Crate | What it does |

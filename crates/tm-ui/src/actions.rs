@@ -46,7 +46,7 @@ pub enum Verb {
     Locate,
 }
 
-/// Opens this program again as an administrator, on the given page.
+/// Opens this program again as an administrator, with the given part of it open.
 ///
 /// Waits for the user's answer to Windows, on a thread of its own. The error is
 /// [`ElevateError::Cancelled`] if the user said no.
@@ -156,7 +156,7 @@ enum Outcome {
 }
 
 impl TaskManager {
-    /// Starts an action on `target`, or asks first if it can cost the user something.
+    /// Starts an action on `subject`, or asks first if it can cost the user something.
     pub(crate) fn act(
         &mut self,
         verb: Verb,
@@ -164,7 +164,10 @@ impl TaskManager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = &subject.target;
+        let target = match (verb, &subject.target) {
+            (Verb::EndTree, Target::Process(root)) => &Target::Tree(*root),
+            (_, target) => target,
+        };
         let rows = self.table.rows();
         let keys = targets(rows, target, std::process::id());
         let is_service = |row: &&ProcessRow| row.is_service && keys.contains(&row.key);
@@ -237,8 +240,8 @@ impl TaskManager {
         if let Some(action) = &mut self.action
             && action.state == State::Asking
         {
-            window.focus(&self.list_focus, cx);
             action.state = State::Running;
+            self.focus_page(window, cx);
             self.follow_state(window, cx);
         }
     }
@@ -246,7 +249,7 @@ impl TaskManager {
     /// The user said no, or has read the message.
     pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_earlier(cx);
-        window.focus(&self.list_focus, cx);
+        self.focus_page(window, cx);
     }
 
     /// Asks whether to end what did not close.
@@ -299,7 +302,7 @@ impl TaskManager {
         });
     }
 
-    /// The line at the bottom of every page about the way to administrator rights.
+    /// The line at the bottom about the way to administrator rights.
     pub(crate) fn render_restart(
         &self,
         theme: Theme,
@@ -383,7 +386,7 @@ impl TaskManager {
 
     fn finish(&mut self, id: u64, after: After, window: &mut Window, cx: &mut Context<Self>) {
         let is_in_front = self.action.as_ref().is_some_and(|action| action.id == id);
-        let is_seen = is_in_front && self.page == Page::Processes;
+        let is_seen = is_in_front && self.page != Page::Startup;
         let mut all = self.action.iter_mut().chain(&mut self.earlier);
         let Some(action) = all.find(|action| action.id == id) else {
             return;

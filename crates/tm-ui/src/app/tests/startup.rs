@@ -89,7 +89,7 @@ impl Test<'_> {
     /// Goes to the page, and waits for its list.
     fn open_startup(&mut self, entries: Vec<StartupEntry>) {
         self.startup.list.lock().unwrap().entries = entries;
-        self.click("page-Startup");
+        self.click("startup");
         self.wait_for_page(|page| page.is_read);
     }
 
@@ -145,25 +145,61 @@ fn page_is_read_when_it_is_opened(cx: &mut TestAppContext) {
         ]
     );
     assert!(test.cx.debug_bounds("startup-row-2").is_some());
-    assert!(test.cx.debug_bounds("row-0").is_none(), "the other page");
+    assert!(test.cx.debug_bounds("row-0").is_some(), "the table stays");
     thread::sleep(QUIET);
     test.cx.run_until_parked();
     assert_eq!(test.startup.reads(), 1, "read without a reason");
 }
 
 #[gpui::test]
-fn processes_rest_while_nobody_sees_them(cx: &mut TestAppContext) {
+fn numbers_go_on_beside_the_list(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
+    test.click("rhythm-Second");
     test.open_startup(entries());
-    let pace = |test: &Test| test.view.read_with(test.cx, |view, _| view.pace());
-    assert_eq!(pace(&test), Pace::Paused);
-    test.click("page-Processes");
     let shown = test.view.read_with(test.cx, |view, _| view.shown);
-    assert_eq!(pace(&test), FIRST_RHYTHM.pace());
     test.wait_until(|view| view.shown > shown);
-    assert!(test.cx.debug_bounds("row-0").is_some());
+    // The panel is about one thing at a time.
+    test.click("row-1");
+    assert!(test.cx.debug_bounds("startup-row-0").is_none());
+    assert!(test.cx.debug_bounds("details").is_some());
+    assert_eq!(test.selected(), Some(key(2)));
+    test.click("startup");
+    test.click("startup");
+    assert!(test.cx.debug_bounds("panel").is_none());
     test.cx.simulate_keystrokes("down");
     assert!(test.selected().is_some(), "the keys went elsewhere");
+}
+
+#[gpui::test]
+fn each_filter_belongs_to_its_list(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.open_startup(entries());
+    test.cx.simulate_keystrokes("ctrl-f");
+    test.cx.simulate_input("alp");
+    assert_eq!(test.page(|page| page.lines.len()), 1);
+    assert_eq!(test.lines(), 3);
+    test.click("search");
+    test.cx.simulate_keystrokes("ctrl-f");
+    test.cx.simulate_input("b.exe");
+    assert_eq!(test.lines(), 1);
+    assert_eq!(test.page(|page| page.lines.len()), 1);
+    test.cx.simulate_keystrokes("escape");
+    assert_eq!(test.lines(), 3);
+    assert_eq!(test.page(|page| page.lines.len()), 1);
+}
+
+/// It covers the whole window, not only the panel.
+#[gpui::test]
+fn press_anywhere_closes_the_menu(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    test.open_startup(entries());
+    test.click("startup-row-1");
+    test.cx.simulate_keystrokes("shift-f10");
+    assert!(test.cx.debug_bounds("startup-menu").is_some());
+    test.click("row-1");
+    assert!(test.cx.debug_bounds("startup-menu").is_none());
+    assert_eq!(test.selected(), None);
+    assert!(test.cx.debug_bounds("startup-row-0").is_some());
 }
 
 #[gpui::test]
@@ -296,9 +332,9 @@ fn slow_windows_does_not_stop_the_window(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
     let startup = test.startup.clone();
     let hanging = startup.list.lock().unwrap();
-    test.click("page-Startup");
+    test.click("startup");
     assert!(test.cx.debug_bounds("startup-empty").is_some());
-    test.click("page-Processes");
+    test.click("panel-close");
     assert!(test.cx.debug_bounds("row-0").is_some());
     drop(hanging);
 }
@@ -388,9 +424,9 @@ fn settings_that_do_not_open_say_so(cx: &mut TestAppContext) {
     assert!(test.message().unwrap().1);
 }
 
-/// The question belongs to the page of the processes, and must not catch keys meant for this one.
+/// The question belongs to the processes, and must not catch keys meant for this one.
 #[gpui::test]
-fn question_does_not_come_up_on_the_other_page(cx: &mut TestAppContext) {
+fn question_does_not_come_up_beside_the_startup_apps(cx: &mut TestAppContext) {
     let mut test = Test::new(three(), cx);
     test.control.without_window.lock().unwrap().insert(1);
     let control = test.control.clone();
@@ -403,6 +439,21 @@ fn question_does_not_come_up_on_the_other_page(cx: &mut TestAppContext) {
         let action = view.action.as_ref();
         action.is_some_and(|action| action.state == State::StillOpen)
     });
+}
+
+#[gpui::test]
+fn message_that_goes_leaves_the_keys_here(cx: &mut TestAppContext) {
+    let mut test = Test::new(three(), cx);
+    *test.windows.answer.lock().unwrap() = Err(ElevateError::Windows {
+        call: "ShellExecuteExW",
+        code: 5,
+    });
+    test.open_startup(entries());
+    test.click("restart-elevated");
+    test.wait_until(|view| matches!(view.restart, Some(Restart::Failed(_))));
+    test.click("restart-dismiss");
+    test.cx.simulate_keystrokes("down");
+    assert_eq!(test.page(StartupPage::selected_line), Some(0));
 }
 
 /// Until the list is there again, the row still shows the old state.
@@ -478,13 +529,13 @@ fn result_waits_for_the_user_to_come_back(cx: &mut TestAppContext) {
     let startup = test.startup.clone();
     let hanging = startup.list.lock().unwrap();
     test.cx.simulate_keystrokes("space");
-    test.click("page-Processes");
+    test.click("panel-close");
     drop(hanging);
     test.wait_for_change(2);
-    test.click("page-Startup");
+    test.click("startup");
     assert!(test.message().unwrap().0.contains("không giữ"));
-    test.click("page-Processes");
-    test.click("page-Startup");
+    test.click("panel-close");
+    test.click("startup");
     assert_eq!(test.message(), None, "seen already");
 }
 

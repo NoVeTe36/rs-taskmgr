@@ -1,4 +1,4 @@
-//! What the page about the whole machine says, as text.
+//! What the window says about the whole machine, as text.
 
 use std::ffi::OsStr;
 use std::time::Duration;
@@ -10,12 +10,53 @@ use crate::text;
 
 const NAME_LIMIT: usize = 100;
 
-/// A part of the machine in the list at the left.
+/// A part of the machine that has a tile at the top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tile {
+    Cpu,
+    Memory,
+    Disks,
+    Network,
+    Gpus,
+}
+
+impl Tile {
+    /// What its chart shows. Of several disks or adapters, the busiest one.
+    #[must_use]
+    pub fn series(self) -> Series {
+        match self {
+            Self::Cpu => Series::Cpu,
+            Self::Memory => Series::Memory,
+            Self::Disks => Series::BusiestDisk,
+            Self::Network => Series::Network,
+            Self::Gpus => Series::BusiestGpu,
+        }
+    }
+
+    /// What it stands for, one by one.
+    #[must_use]
+    pub fn all(self, system: &SystemRow) -> Vec<Series> {
+        match self {
+            Self::Cpu | Self::Memory | Self::Network => vec![self.series()],
+            Self::Disks => {
+                let disks = system.disks.iter().flatten();
+                disks.map(|disk| Series::Disk(disk.id)).collect()
+            }
+            Self::Gpus => {
+                let gpus = system.gpus.iter();
+                gpus.map(|gpu| Series::Gpu(gpu.luid)).collect()
+            }
+        }
+    }
+}
+
+/// The numbers of a tile.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Card {
-    pub series: Series,
-    pub name: String,
-    pub lines: Vec<String>,
+pub struct Summary {
+    pub tile: Tile,
+    pub value: String,
+    /// Empty if there is nothing more to say.
+    pub note: String,
 }
 
 /// Everything about one part of the machine.
@@ -30,48 +71,51 @@ pub struct Part {
     pub facts: Vec<(&'static str, String)>,
 }
 
-/// The parts of the machine, from the first to the last.
+/// The tiles, from the first to the last. A machine without a graphics adapter has none for it.
 #[must_use]
-pub fn cards(system: &SystemRow) -> Vec<Card> {
-    let card = |series, name: String, lines| Card {
-        series,
-        name,
-        lines,
-    };
+pub fn tiles(system: &SystemRow) -> Vec<Summary> {
+    let summary = |tile, value, note| Summary { tile, value, note };
     let used = memory_used(system);
-    let mut cards = vec![
-        card(
-            Series::Cpu,
-            text::CPU.into(),
-            vec![with_sign(system.cpu_percent)],
-        ),
-        card(
-            Series::Memory,
-            text::MEMORY.into(),
-            vec![used_of(used), with_sign(used.map(share))],
-        ),
-    ];
-    cards.extend(system.disks.iter().flatten().map(|disk| {
-        let moved = disk
-            .rate
-            .map(|rate| rate.read_per_sec.saturating_add(rate.write_per_sec));
-        let busy = disk.rate.map(|rate| rate.busy_percent);
-        let lines = vec![with_sign(busy), rate(moved)];
-        card(Series::Disk(disk.id), disk_name(system, disk.id), lines)
-    }));
+    let cores = match system.core_percent.len() {
+        0 => String::new(),
+        count => text::threads(count),
+    };
+    let moved = system.disks.iter().flatten().filter_map(|disk| {
+        let rate = disk.rate?;
+        Some(rate.read_per_sec.saturating_add(rate.write_per_sec))
+    });
+    let disks = system.disks.iter().flatten().map(|disk| {
+        let busy = with_sign(disk.rate.map(|rate| rate.busy_percent));
+        match letters(system, disk.id) {
+            Some(letters) => format!("{letters} {busy}"),
+            None => format!("{} {}: {busy}", text::DISK, disk.id),
+        }
+    });
     let (received, sent) = network(system);
-    let lines = vec![format!("↓ {received}"), format!("↑ {sent}")];
-    cards.push(card(Series::Network, text::NETWORK.into(), lines));
-    cards.extend(system.gpus.iter().enumerate().map(|(position, gpu)| {
-        let heat = gpu.temperature.map(|tenths| temperature(Some(tenths)));
-        let load = with_sign(gpu.busy_percent);
-        let lines = match heat {
-            Some(heat) => vec![adapter_name(gpu), format!("{load} ({heat})")],
-            None => vec![adapter_name(gpu), load],
-        };
-        card(Series::Gpu(gpu.luid), text::gpu(position), lines)
-    }));
-    cards
+    let mut tiles = vec![
+        summary(Tile::Cpu, with_sign(system.cpu_percent), cores),
+        summary(
+            Tile::Memory,
+            used.map_or(NOTHING.into(), |used| bytes(used.used)),
+            used.map_or(String::new(), |used| with_sign(Some(share(used)))),
+        ),
+        summary(
+            Tile::Disks,
+            rate(moved.reduce(u64::saturating_add)),
+            disks.collect::<Vec<_>>().join("  "),
+        ),
+        summary(Tile::Network, format!("↓ {received}"), format!("↑ {sent}")),
+    ];
+    if !system.gpus.is_empty() {
+        let busiest = system.gpus.iter().filter_map(|gpu| gpu.busy_percent);
+        let hottest = system.gpus.iter().filter_map(|gpu| gpu.temperature).max();
+        tiles.push(summary(
+            Tile::Gpus,
+            with_sign(busiest.reduce(f32::max)),
+            hottest.map_or(String::new(), |heat| temperature(Some(heat))),
+        ));
+    }
+    tiles
 }
 
 /// `count` is the number of processes. `None` if the machine has no such part any more.
@@ -159,6 +203,8 @@ pub fn part(
                 ],
             }
         }
+        // Only a tile shows these.
+        Series::BusiestDisk | Series::BusiestGpu => return None,
         Series::Gpu(luid) => {
             let position = system.gpus.iter().position(|gpu| gpu.luid == luid)?;
             let gpu = system.gpus.get(position)?;
@@ -178,15 +224,6 @@ pub fn part(
             }
         }
     })
-}
-
-/// The totals above the table: processors and memory in percent.
-#[must_use]
-pub fn totals(system: &SystemRow) -> (String, String) {
-    (
-        with_sign(system.cpu_percent),
-        with_sign(memory_used(system).map(share)),
-    )
 }
 
 fn with_sign(value: Option<f32>) -> String {
@@ -221,16 +258,20 @@ fn network(system: &SystemRow) -> (String, String) {
     )
 }
 
-/// With the drives on it, as `Đĩa 0 (C: D:)`.
-fn disk_name(system: &SystemRow, id: u32) -> String {
+/// The drives on a disk, as `C: D:`.
+fn letters(system: &SystemRow, id: u32) -> Option<String> {
     let volumes = system.volumes.iter().filter(|volume| volume.disk == id);
     let letters: Vec<_> = volumes
         .map(|volume| format!("{}:", volume.letter))
         .collect();
-    if letters.is_empty() {
-        format!("{} {id}", text::DISK)
-    } else {
-        format!("{} {id} ({})", text::DISK, letters.join(" "))
+    (!letters.is_empty()).then(|| letters.join(" "))
+}
+
+/// With the drives on it, as `Đĩa 0 (C: D:)`.
+fn disk_name(system: &SystemRow, id: u32) -> String {
+    match letters(system, id) {
+        Some(letters) => format!("{} {id} ({letters})", text::DISK),
+        None => format!("{} {id}", text::DISK),
     }
 }
 
@@ -284,40 +325,59 @@ mod tests {
     }
 
     #[test]
-    fn every_part_has_a_card() {
-        let cards = cards(&machine());
-        let shown: Vec<_> = cards
+    fn every_part_has_a_tile() {
+        let system = machine();
+        let tiles = tiles(&system);
+        let shown: Vec<_> = tiles
             .iter()
-            .map(|card| (card.series, &*card.name, card.lines.join("|")))
+            .map(|summary| (summary.tile, &*summary.value, &*summary.note))
             .collect();
         let expected = [
-            (Series::Cpu, "CPU", "12,5%"),
-            (Series::Memory, "RAM", "24,00 GB / 32,00 GB|75,0%"),
-            (Series::Disk(0), "Đĩa 0 (C: D:)", "12,0%|4,0 MB/s"),
-            (Series::Disk(2), "Đĩa 2", "12,0%|4,0 MB/s"),
-            (Series::Network, "Mạng", "↓ 1,0 MB/s|↑ 20 KB/s"),
-            (Series::Gpu(7), "GPU 0", "Card\u{fffd} X|3,0% (46 °C)"),
+            (Tile::Cpu, "12,5%", "16 luồng"),
+            (Tile::Memory, "24,00 GB", "75,0%"),
+            (Tile::Disks, "8,0 MB/s", "C: D: 12,0%  Đĩa 2: 12,0%"),
+            (Tile::Network, "↓ 1,0 MB/s", "↑ 20 KB/s"),
+            (Tile::Gpus, "3,0%", "46 °C"),
         ];
-        let expected = expected.map(|(series, name, lines)| (series, name, lines.to_owned()));
         assert_eq!(shown, expected);
+        let disks = [Series::Disk(0), Series::Disk(2)];
+        assert_eq!(Tile::Disks.all(&system), disks);
+        assert_eq!(Tile::Gpus.all(&system), [Series::Gpu(7)]);
+    }
+
+    #[test]
+    fn tile_of_the_adapters_is_about_the_busiest() {
+        let mut system = machine();
+        let mut other = system.gpus[0].clone();
+        (other.luid, other.busy_percent, other.temperature) = (8, Some(40.0), Some(400));
+        system.gpus.push(other);
+        let tiles = tiles(&system);
+        let gpus = tiles.last().unwrap();
+        assert_eq!((&*gpus.value, &*gpus.note), ("40,0%", "46 °C"));
     }
 
     #[test]
     fn unknown_numbers_show_a_dash() {
         let system = SystemRow::default();
-        let cards = cards(&system);
-        let lines: Vec<_> = cards.iter().map(|card| card.lines.join("|")).collect();
-        assert_eq!(lines, ["–", "–|–", "↓ –|↑ –"]);
-        for card in cards {
-            let history = History::default();
-            let part = part(card.series, &system, &history, Duration::ZERO, 0).unwrap();
-            let facts = part
-                .facts
-                .iter()
-                .filter(|(name, _)| *name != text::PROCESSES);
-            for (name, value) in facts {
-                assert_eq!(value, "–", "{name}");
-            }
+        let tiles = tiles(&system);
+        let shown = tiles
+            .iter()
+            .map(|summary| (summary.tile, &*summary.value, &*summary.note));
+        let expected = [
+            (Tile::Cpu, "–", ""),
+            (Tile::Memory, "–", ""),
+            (Tile::Disks, "–", ""),
+            (Tile::Network, "↓ –", "↑ –"),
+        ];
+        assert!(shown.eq(expected), "{tiles:?}");
+        assert_eq!(Tile::Disks.all(&system), []);
+        let history = History::default();
+        for series in [Series::Cpu, Series::Memory, Series::Network] {
+            let part = part(series, &system, &history, Duration::ZERO, 0).unwrap();
+            let facts = part.facts.iter().map(|(_, value)| &**value);
+            let known = facts.filter(|value| !value.contains(NOTHING));
+            // The number of processes is known: there are none.
+            assert!(known.eq((series == Series::Cpu).then_some("0")));
         }
     }
 

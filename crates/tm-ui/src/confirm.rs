@@ -1,8 +1,8 @@
 //! The question before an action that can cost the user something.
 
 use gpui::{
-    AnyElement, Context, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Role,
-    Stateful, Window, div, prelude::*, px, rgba,
+    AnyElement, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
+    Role, Stateful, Window, div, prelude::*, px, rgba,
 };
 
 use crate::actions::State;
@@ -86,10 +86,14 @@ impl TaskManager {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(
-                        answer(yes, verb, &self.question.yes)
-                            .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
-                    )
+                    .child(answer(yes, verb, &self.question.yes).on_click(cx.listener(
+                        |this, event: &ClickEvent, window, cx| {
+                            // The second half of a double click on what asked this.
+                            if event.click_count() < 2 {
+                                this.confirm(window, cx);
+                            }
+                        },
+                    )))
                     .child(
                         answer(no, text::CANCEL, &self.question.no)
                             .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
