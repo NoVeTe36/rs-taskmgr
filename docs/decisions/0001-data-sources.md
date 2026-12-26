@@ -2,7 +2,7 @@
 
 Date: 2026-12-23. Status: accepted.
 
-Measured with `spikes/api-probe` on the target PC (Windows 10.0.26300, 8 logical processors, 2 disks,
+Measured with `spikes/api-probe` on the target PC (Windows 11, 8 logical processors, 2 disks,
 300 processes), three runs of 100 rounds, without administrator rights. The table shows the worst run.
 
 | Question | Goal | Result |
