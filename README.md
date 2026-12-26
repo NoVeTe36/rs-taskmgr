@@ -10,7 +10,8 @@ A native task manager for Windows 11, written in Rust.
 - Apps that start with Windows, to turn on and off.
 - The words in the window are Vietnamese only, for now.
 
-This is an early version, 0.1.0, made by one person. There is no download yet: [build it](#build).
+This is an early version, 0.1.0, made by one person. [Download the setup program](https://github.com/NoVeTe36/rs-taskmgr/releases)
+or [build it](#build).
 
 ## What it does today
 
@@ -95,8 +96,9 @@ check.
 other programs must not be able to replace it. An open
 program is never closed by it, and an older version never replaces a newer one. It goes online for nothing.
 
-To release, set the version in `Cargo.toml`, then push the tag `v<version>`. GitHub builds, installs,
-updates and removes it, and puts the setup program and its SHA-256 in a draft release to publish by hand.
+To release, set the version in `Cargo.toml`, then run the workflow "Installer" on `main` with `release` ticked.
+GitHub builds, installs, updates and removes it, and puts the setup program and its SHA-256 in a draft release.
+Publishing that by hand makes the tag `v<version>`.
 
 The setup program is not signed yet, so Windows warns about an unknown publisher. With a certificate for
 signing code in the certificate store of the person:

@@ -1,11 +1,13 @@
 name: Installer
 
-# By hand, or for a release: a Windows machine there uses up the free minutes of the account.
-# Before that, installer/test.ps1 -OnThisPc tries it on a PC.
+# By hand only: these checks need a Windows machine for a quarter of an hour. Before that,
+# installer/test.ps1 -OnThisPc tries the setup program on a PC.
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
+    inputs:
+      release:
+        description: Put the setup program in a draft release (only from main)
+        type: boolean
 
 permissions:
   contents: read
@@ -45,11 +47,6 @@ jobs:
       - run: gh run download $env:GITHUB_RUN_ID --name notices --dir notices
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: The tag must be the version of the program
-        if: github.ref_type == 'tag'
-        run: |
-          $version = (Get-Item target/release/rs-taskmgr.exe).VersionInfo.ProductVersion
-          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "tag $env:GITHUB_REF_NAME, but version $version" }
       - run: |
           $setup = installer/build.ps1 -Exe target/release/rs-taskmgr.exe -Notices notices/THIRD-PARTY-NOTICES.html -Out out | Tee-Object -Variable log | Select-Object -Last 1
           $log
@@ -65,7 +62,7 @@ jobs:
 
   # Apart from the build, so that no third-party code runs where the repository can be changed.
   release:
-    if: github.ref_type == 'tag'
+    if: inputs.release && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -78,5 +75,10 @@ jobs:
     steps:
       - run: gh run download "$GITHUB_RUN_ID" --name installer --dir out
       - run: cd out && sha256sum --check SHA256SUMS.txt
-      # A draft: a person looks at it and publishes it.
-      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "rs-taskmgr $GITHUB_REF_NAME" out/*
+      # A draft: a person looks at it and publishes it, which also makes the tag.
+      - run: |
+          file=$(basename out/*-setup.exe)
+          version=${file#rs-taskmgr-}
+          tag=v${version%-setup.exe}
+          if gh release view "$tag" > /dev/null 2>&1; then echo "$tag is there already"; exit 1; fi
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "rs-taskmgr $tag" out/*
