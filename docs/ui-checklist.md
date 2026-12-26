@@ -31,7 +31,7 @@ Phần máy không tự thử được, khoảng 20 phút. Ghi "đạt" hoặc �
 8. **Quyền quản trị.** Mở app như thường: Windows không hỏi gì. Mở Notepad bằng "Run as administrator", thử
    buộc dừng nó. App báo cần quyền và đưa nút có khiên "Mở lại với quyền Administrator".
    - Bấm nút, rồi bấm No ở hộp của Windows: app báo đã hủy và chạy tiếp, không có gì bị dừng.
-   - Bấm ô CPU, bấm "Lấy quyền Administrator" ở thanh dưới cùng, bấm Yes: cửa sổ mới mở sẵn khung CPU,
+   - Bấm ô CPU, bấm "Lấy quyền Administrator" ở thanh dưới cùng, bấm Yes: cửa sổ mới mở khung CPU,
      cửa sổ cũ tự đóng, thanh dưới cùng ghi "Có quyền Administrator".
    - Trong cửa sổ mới, buộc dừng Notepad đó: dừng được và Windows không hỏi thêm lần nào.
 9. **Icon.** Icon phải giống Task Manager gốc, kể cả app từ Microsoft Store như Calculator. Cuộn nhanh:

@@ -122,7 +122,7 @@ impl TaskManager {
         Some(body.into_any_element())
     }
 
-    /// The buttons for the selected line. They stay in place, whatever is selected.
+    /// The buttons for the selected line.
     fn render_actions(
         &self,
         is_process: bool,
